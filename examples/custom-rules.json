@@ -1,0 +1,26 @@
+{
+  "_comment": "放入 $AIMUX_HOME/config.json 的 plugins.token-saver 节（或项目 .aimux/config.json）",
+  "plugins": {
+    "token-saver": {
+      "customRules": [
+        {
+          "name": "errors-only-for-mytool",
+          "commandPattern": "^mytool",
+          "keepLinesMatching": "Error:|FATAL|panic:"
+        },
+        {
+          "name": "drop-webpack-progress",
+          "commandPattern": "webpack|vite build",
+          "dropLinesMatching": "^\\s*\\d+%|building\\.\\.\\.|\\[progress\\]"
+        },
+        {
+          "name": "redact-home-paths",
+          "replace": [
+            { "pattern": "C:\\\\Users\\\\[^\\s\\\\]+", "with": "~" },
+            { "pattern": "/home/[^\\s/]+", "with": "~" }
+          ]
+        }
+      ]
+    }
+  }
+}

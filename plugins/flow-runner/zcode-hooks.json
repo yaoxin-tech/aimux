@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "__AIMUX_RUN__ hook:zcode-prompt", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

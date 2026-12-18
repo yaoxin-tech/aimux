@@ -1,0 +1,26 @@
+{
+  "id": "memory-sync",
+  "name": "记忆同步",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "description": "项目记忆统一体：<项目>/.aimux/memory.md 为唯一事实源，渲染进各端每会话必加载的文件（CLAUDE.md / AGENTS.md / .cursor/rules / GEMINI.md），转向指令引导 Agent 只写事实源；面板可直接编辑并一键同步、回收私有记忆；Claude Code 会话结束自动回收、会话开始提醒漂移",
+  "entry": "main.js",
+  "capabilities": [
+    "memory",
+    "sync",
+    "dashboard-page"
+  ],
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 全自动：新会话自动提醒记忆漂移（SessionStart hook）",
+      "description": "把 SessionStart 提醒片段合并进共享插件 aimux@inline 的 hooks.json；不勾选则插件仅在 Z Code 插件面板可见，漂移提醒需手动 aimux run memory-sync status。仅对 Z Code 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": true
+    }
+  ]
+}

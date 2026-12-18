@@ -1,0 +1,54 @@
+{
+  "name": "aimux",
+  "version": "0.6.0",
+  "description": "Plugin & skill manager for AI coding agents (model-agnostic, host-agnostic): plugin marketplace + public repos, local/ZIP import, in-place upgrade, per-host CC Switch-style skill library, MCP server library, prompt library, foreign-item adoption, profile export. Ships token-saver and model-switch. Zero runtime deps, Node >= 18.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "aimux": "bin/aimux.js",
+    "aimux-repo": "bin/aimux-repo.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node bin/aimux.js",
+    "dev:server": "node bin/aimux.js dashboard --no-open",
+    "studio:desktop": "node scripts/studio/server.mjs",
+    "dev:ui": "npm --prefix ui run dev --",
+    "build": "npm --prefix ui run build",
+    "icons:desktop": "node scripts/generate-icons.mjs",
+    "prepare:desktop": "node scripts/prepare-desktop-resources.mjs",
+    "manifest:desktop": "node scripts/build-desktop-manifest.mjs",
+    "dev:desktop": "npm run icons:desktop && tauri dev",
+    "build:desktop": "npm run icons:desktop && tauri build",
+    "test": "node --test src/client/ scripts/ && npm --prefix ui test",
+    "version": "node scripts/sync-plugin-versions.mjs",
+    "prepack": "npm --prefix ui ci && npm --prefix ui run build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  },
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "plugin-manager",
+    "token",
+    "compression",
+    "model-switch",
+    "claude-code",
+    "codex",
+    "gemini-cli"
+  ],
+  "files": [
+    "bin/",
+    "src/",
+    "ui/dist/",
+    "plugins/",
+    "examples/",
+    "docs/",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "repository": "github:yaoxin-tech/aimux"
+}

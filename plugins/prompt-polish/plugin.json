@@ -1,0 +1,41 @@
+{
+  "id": "prompt-polish",
+  "name": "Prompt Polish 提示词澄清",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "description": "澄清式提示词润色：不改写原文，发送前注入一条简短提醒——先复述理解（目标/约束/验收标准），歧义时先反问（≤3 个）再动手，意图明确则自动忽略。零 LLM 调用、零延迟、零额外成本；空提示/绕过前缀/过短/已结构化自动跳过，跳过原因全记录。Claude Code 走 UserPromptSubmit hook 逐条注入；Z Code 可选全自动（共享插件合并 hook）；Cursor 的提示词 hook 只能拦截不能注入（已在二进制核实），改由 SessionStart 注入会话级澄清约定 + 技能强化；Kimi 走技能引导。",
+  "entry": "./main.js",
+  "capabilities": [
+    "prompt-clarify",
+    "dashboard-page"
+  ],
+  "skills": [
+    "aimux-prompt-polish"
+  ],
+  "hosts": {
+    "minLevel": 1,
+    "maxLevel": 1
+  },
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 全自动：每次发送提示词前自动注入澄清提醒",
+      "description": "把 UserPromptSubmit hook 片段合并进共享插件 aimux@inline 的 hooks.json；不勾选则仅由插件技能引导（Agent 自行判断是否澄清）。仅对 Z Code 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": true
+    },
+    {
+      "key": "cursorAuto",
+      "label": "Cursor 全自动：新会话自动注入澄清约定（SessionStart hook）",
+      "description": "Cursor 的 UserPromptSubmit 只支持拦截（continue:false）、不支持注入上下文（已在二进制核实），因此在会话开始时注入一次会话级澄清约定；不勾选则仅安装用户级技能。仅对 Cursor 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "cursor"
+      ],
+      "default": true
+    }
+  ]
+}

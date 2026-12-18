@@ -1,0 +1,46 @@
+{
+  "id": "flow-runner",
+  "name": "Flow Runner 流程机",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "defaults": {
+    "autoAdvance": false
+  },
+  "description": "任务级流程引擎：把「拷问澄清 → 需求文档 → 详细设计 → TDD 实现 → 测试用例 → 验证评审」这类流程定义成可替换的模板数据，每条提示词自动注入当前步骤面包屑（每轮提醒身处哪步、完成后怎么推进），验证步自动跑测试门——失败 fail-closed 停在该步，--force 可人工放行并留痕。模板内置可改（同名覆盖）、可完全自定义，每步可配建议技能与契约文档。流转事件全量记录并自动汇入工作日志，完成时生成报告写入文档根目录 .aimux/flow/。",
+  "entry": "./main.js",
+  "capabilities": [
+    "flow-runner",
+    "dashboard-page"
+  ],
+  "skills": [
+    "aimux-flow-runner",
+    "aimux-flow-grill",
+    "aimux-flow-require",
+    "aimux-flow-architecture",
+    "aimux-flow-design",
+    "aimux-flow-code",
+    "aimux-flow-qa",
+    "aimux-flow-verify",
+    "aimux-flow-diagnosing",
+    "aimux-flow-embedded",
+    "aimux-flow-ops",
+    "aimux-flow-data"
+  ],
+  "hosts": {
+    "minLevel": 1,
+    "maxLevel": 1
+  },
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 全自动：每次发送提示词前自动注入当前步骤面包屑",
+      "description": "把 UserPromptSubmit hook 片段合并进共享插件 aimux@inline 的 hooks.json；不勾选则仅由插件技能引导（Agent 自行判断当前步骤）。仅对 Z Code 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": true
+    }
+  ]
+}

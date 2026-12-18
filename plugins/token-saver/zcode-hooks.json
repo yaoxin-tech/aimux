@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "__AIMUX_RUN__ hook:zcode-pre", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

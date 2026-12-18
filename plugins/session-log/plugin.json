@@ -1,0 +1,29 @@
+{
+  "id": "session-log",
+  "name": "会话记录",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "description": "统一记录本机各终端 AI 编码会话（Claude Code / Cursor…）：开始、结束、时长、项目归属——同一项目在多个终端开发也能一页总览",
+  "entry": "main.js",
+  "capabilities": [
+    "session",
+    "stats",
+    "dashboard-page"
+  ],
+  "skills": [
+    "aimux-session-log"
+  ],
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 全自动：新会话自动记录（SessionStart hook）",
+      "description": "把 SessionStart 记录片段合并进共享插件 aimux@inline 的 hooks.json；不勾选则插件仅在 Z Code 插件面板可见，需手动 aimux run session-log start|end。仅对 Z Code 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": true
+    }
+  ]
+}

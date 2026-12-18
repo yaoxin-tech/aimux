@@ -1,0 +1,35 @@
+# 依赖目录
+node_modules/
+
+# 本地环境变量与密钥（如有示例模板可单独保留）
+.env
+.env.*
+!.env.example
+
+# 本地 IDE / 编辑器个人配置
+.idea/
+.vscode/
+
+# 项目本地运行数据（项目记忆、流程状态、项目技能、本地配置覆盖）
+.aimux/
+
+# 本地日志与操作系统垃圾文件
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 本地 Cargo 镜像配置（仅对本机会话生效，不修改全局环境）
+.cargo/
+
+# 前端构建产物与测试缓存
+ui/dist/
+ui/.vite/
+ui/coverage/
+*.tsbuildinfo
+
+# Tauri 桌面端编译产物与自动生成的暂存资源/图标
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/
+src-tauri/icons/

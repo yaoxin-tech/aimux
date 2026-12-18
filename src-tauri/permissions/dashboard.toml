@@ -1,0 +1,24 @@
+[[permission]]
+identifier = "allow-dashboard-shell"
+description = "Allow the aimux management UI (including the loopback dashboard origin) to invoke native shell commands."
+commands.allow = [
+  "get_boot_state",
+  "quit_app",
+  "get_ui_prefs",
+  "set_ui_prefs",
+  "restart_dashboard",
+  "set_tray_alert",
+  "window_control",
+  "is_window_maximized",
+  "toggle_launcher",
+  "hide_launcher",
+  "open_main_route",
+  "read_clipboard_text",
+  "get_desktop_info",
+  "set_deeplink_enabled",
+  "set_autostart_enabled",
+  "set_launcher_shortcut",
+  "open_desktop_installer",
+  "open_external_url",
+  "open_local_path",
+]

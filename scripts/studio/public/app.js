@@ -1,0 +1,396 @@
+/* aimux Desktop Studio — zero-dependency controller (CSP-safe external module). */
+(function () {
+  'use strict';
+
+  var token = new URLSearchParams(window.location.search).get('token') || '';
+  var overview = null;
+  var currentSpec = 'keep';
+  var selectedBranch = '';
+  var selectedTag = '';
+  var lastSeq = 0;
+  var lastTaskId = null;
+  var lastStatus = 'idle';
+  var pendingConfirm = null;
+  var logLines = [];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var logView = $('logView');
+  var banner = $('banner');
+
+  function api(path, options) {
+    var opts = options || {};
+    opts.headers = Object.assign({ 'x-aimux-studio-token': token }, opts.headers || {});
+    if (opts.body && typeof opts.body !== 'string') {
+      opts.headers['content-type'] = 'application/json';
+      opts.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, opts).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok && !data.error) data.error = 'HTTP ' + res.status;
+        return data;
+      });
+    });
+  }
+
+  function setHealth(id, state, text) {
+    var el = $(id);
+    el.className = 'health-card ' + state;
+    el.querySelector('small').textContent = text;
+  }
+
+  function bumpVersion(version, spec) {
+    var parts = String(version || '0.0.0').split('-')[0].split('.').map(Number);
+    if (spec === 'keep') return parts.join('.');
+    if (spec === 'major') return (parts[0] + 1) + '.0.0';
+    if (spec === 'minor') return parts[0] + '.' + (parts[1] + 1) + '.0';
+    return parts[0] + '.' + parts[1] + '.' + ((parts[2] || 0) + 1);
+  }
+
+  function updateVersionPreview() {
+    if (!overview) return;
+    var el = $('versionPreview');
+    document.querySelector('.segmented').classList.toggle('disabled', Boolean(selectedTag));
+    if (selectedTag) {
+      el.textContent = selectedTag + '（已有标签：本地出包将检出该标签并自动切回；云端发布为补推该标签）';
+      return;
+    }
+    if (currentSpec === 'keep') {
+      el.textContent = 'v' + overview.version + '（保持当前版本，不修改版本号）';
+    } else {
+      el.textContent = 'v' + overview.version + ' → v' + bumpVersion(overview.version, currentSpec) + '（内置插件自动同步）';
+    }
+  }
+
+  function renderSourceOptions(data) {
+    var branchSel = $('selectBranch');
+    var branches = data.git.branches && data.git.branches.length ? data.git.branches : (data.git.branch ? [data.git.branch] : []);
+    var prevBranch = selectedBranch || branchSel.value || data.git.branch;
+    branchSel.textContent = '';
+    if (!branches.length) {
+      var opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '当前分支（待首次提交）';
+      branchSel.appendChild(opt);
+      selectedBranch = '';
+    } else {
+      branches.forEach(function (b) {
+        var o = document.createElement('option');
+        o.value = b;
+        o.textContent = b + (b === data.git.branch ? '（当前）' : '');
+        branchSel.appendChild(o);
+      });
+      selectedBranch = branches.indexOf(prevBranch) >= 0 ? prevBranch : (data.git.branch || branches[0]);
+      branchSel.value = selectedBranch;
+    }
+    var activeBranch = selectedBranch || data.git.branch;
+    var isNonMain = activeBranch && activeBranch !== 'main' && activeBranch !== 'master';
+    $('branchHint').hidden = !isNonMain;
+    if (isNonMain) $('branchHint').textContent = '提示：当前选择的是非主分支 ' + activeBranch + '，将按你的选择从该分支发布。';
+
+    var tagSel = $('selectTag');
+    var prevTag = selectedTag;
+    tagSel.textContent = '';
+    var newOpt = document.createElement('option');
+    newOpt.value = '';
+    newOpt.textContent = '新建标签（按版本自动生成 desktop-v*）';
+    tagSel.appendChild(newOpt);
+    (data.git.tags || []).forEach(function (t) {
+      var o = document.createElement('option');
+      o.value = t;
+      o.textContent = '已有标签：' + t;
+      tagSel.appendChild(o);
+    });
+    selectedTag = (data.git.tags || []).indexOf(prevTag) >= 0 ? prevTag : '';
+    tagSel.value = selectedTag;
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return '';
+    return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.ceil(bytes / 1024) + ' KB';
+  }
+
+  function renderOverview(data) {
+    overview = data;
+    $('versionBadge').textContent = 'v' + data.version;
+    setHealth('hcNode', data.node.ok ? 'ok' : 'bad', data.node.version + (data.node.ok ? '' : '（需 >= 18）'));
+    setHealth('hcRust', data.rust.ok ? 'ok' : 'warn', data.rust.ok ? data.rust.cargoVersion.replace('cargo ', 'cargo ') : data.rust.error);
+    setHealth('hcGit', data.git.ok && data.git.hasCommits ? (data.git.dirtyCount ? 'warn' : 'ok') : 'warn',
+      !data.git.ok
+        ? '非 Git 仓库（仅支持本地模式）'
+        : (!data.git.hasCommits
+          ? ('分支 ' + data.git.branch + ' · 待首次提交')
+          : ('分支 ' + data.git.branch + (data.git.dirtyCount ? ' · ' + data.git.dirtyCount + ' 项未提交' : ' · 干净'))));
+    setHealth('hcRemote', data.git.repo ? 'ok' : 'warn', data.git.repo ? data.git.repo : '未识别 GitHub 仓库（发布前需配置）');
+    setHealth('hcBackend', data.dashboardUp ? 'ok' : 'idle', data.dashboardUp ? '运行中 · 健康' : '未运行');
+    setHealth('hcVite', data.viteUp ? 'ok' : 'idle', data.viteUp ? '运行中' : '未运行');
+
+    var list = $('artifactList');
+    list.textContent = '';
+    if (!data.installers.length) {
+      var empty = document.createElement('li');
+      empty.className = 'muted';
+      empty.textContent = '暂无产物，点击「开始打包」生成 MSI / EXE';
+      list.appendChild(empty);
+    } else {
+      data.installers.forEach(function (file) {
+        var li = document.createElement('li');
+        var name = document.createElement('span');
+        name.className = 'file-name';
+        name.title = file.path;
+        name.textContent = file.name + ' (' + formatSize(file.sizeBytes) + ')';
+        var openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.textContent = '定位';
+        openBtn.addEventListener('click', function () {
+          api('/api/open', { method: 'POST', body: { target: 'file', path: file.path } });
+        });
+        li.appendChild(name);
+        li.appendChild(openBtn);
+        list.appendChild(li);
+      });
+    }
+    if (!$('inputBaseUrl').value && data.git.repo) {
+      $('inputBaseUrl').value = 'https://github.com/' + data.git.repo + '/releases/latest/download';
+    }
+    if (document.activeElement !== $('inputGithubRepo')) {
+      $('inputGithubRepo').value = data.git.repo || '';
+    }
+    $('btnSaveRemote').textContent = data.git.repo ? '更新' : '保存';
+    $('remoteHint').textContent = !data.git.ok
+      ? '当前目录尚未 git init，保存时可一并初始化'
+      : (data.git.remoteUrl ? '当前：' + data.git.remoteUrl : '未设置 origin，保存后自动写入');
+    renderSourceOptions(data);
+    updateVersionPreview();
+  }
+
+  function refreshOverview() {
+    $('btnRefresh').disabled = true;
+    return api('/api/overview').then(function (data) {
+      if (data.ok) renderOverview(data);
+    }).catch(function (err) {
+      showBanner('error', '体检失败：' + err.message);
+    }).finally(function () {
+      $('btnRefresh').disabled = false;
+    });
+  }
+
+  function showBanner(kind, text) {
+    banner.hidden = !text;
+    banner.className = 'banner ' + kind;
+    banner.textContent = text || '';
+  }
+
+  function appendLogs(lines) {
+    if (!lines.length) return;
+    var nearBottom = logView.scrollHeight - logView.scrollTop - logView.clientHeight < 60;
+    lines.forEach(function (entry) {
+      lastSeq = Math.max(lastSeq, entry.seq);
+      logLines.push(entry.text);
+    });
+    if (logLines.length > 2000) logLines = logLines.slice(-2000);
+    logView.textContent = logLines.join('\n');
+    if (nearBottom) logView.scrollTop = logView.scrollHeight;
+  }
+
+  function updateTaskUi(task) {
+    var pill = $('taskPill');
+    if (!task) {
+      pill.className = 'pill idle';
+      pill.textContent = '空闲';
+      $('btnStop').disabled = true;
+      setButtonsDisabled(false);
+      return;
+    }
+    if (task.id !== lastTaskId) {
+      lastTaskId = task.id;
+      lastSeq = 0;
+      logLines = [];
+      logView.textContent = '';
+      showBanner('', '');
+    }
+    appendLogs(task.logs || []);
+    $('taskLabel').textContent = task.label + ' · 开始于 ' + new Date(task.startedAt).toLocaleTimeString();
+    var running = task.status === 'running';
+    pill.className = 'pill ' + task.status;
+    pill.textContent = running ? '运行中' : ({ succeeded: '已完成', failed: '失败', stopped: '已停止' }[task.status] || task.status);
+    $('btnStop').disabled = !running;
+    setButtonsDisabled(running);
+
+    if (task.status !== lastStatus) {
+      if (task.status === 'succeeded') {
+        showBanner('success', '任务完成：' + task.label + (task.longRunning ? '（窗口已关闭）' : ''));
+        refreshOverview();
+      } else if (task.status === 'failed') {
+        showBanner('error', '任务失败（退出码 ' + task.exitCode + '），请查看下方日志定位原因。');
+      } else if (task.status === 'stopped') {
+        showBanner('info', '任务已由用户停止。');
+      }
+      lastStatus = task.status;
+    }
+  }
+
+  function setButtonsDisabled(disabled) {
+    document.querySelectorAll('[data-run]').forEach(function (btn) { btn.disabled = disabled; });
+  }
+
+  function pollTask() {
+    return api('/api/task?since=' + lastSeq).then(function (data) {
+      if (data.ok) updateTaskUi(data.task);
+    }).catch(function () { /* transient poll failure — retry next tick */ });
+  }
+
+  function startTask(action, extra) {
+    showBanner('info', '正在启动任务…');
+    return api('/api/run', { method: 'POST', body: Object.assign({ action: action }, extra || {}) }).then(function (res) {
+      if (!res.ok) {
+        showBanner('error', res.error || '启动失败');
+        return;
+      }
+      showBanner('', '');
+      pollTask();
+    });
+  }
+
+  function askConfirm(title, body, okText, onOk) {
+    $('confirmTitle').textContent = title;
+    $('confirmBody').textContent = body;
+    $('btnConfirmOk').textContent = okText || '确认';
+    pendingConfirm = onOk;
+    $('confirmDialog').showModal();
+  }
+
+  function saveRemote() {
+    var input = $('inputGithubRepo').value.trim();
+    if (!input) {
+      showBanner('error', '请先填写 GitHub 仓库，例如 owner/repo 或 git@github.com:owner/repo.git');
+      $('inputGithubRepo').focus();
+      return;
+    }
+    var needInit = Boolean(overview && !overview.git.ok);
+    var doSave = function () {
+      $('btnSaveRemote').disabled = true;
+      api('/api/git/remote', { method: 'POST', body: { input: input, init: needInit } }).then(function (res) {
+        if (!res.ok) {
+          showBanner('error', res.error || '保存 GitHub 远程失败');
+          return;
+        }
+        showBanner('success', 'GitHub 远程已保存：' + res.repo + (res.pkgUpdated ? '（已同步 package.json 更新源）' : ''));
+        refreshOverview();
+      }).catch(function (err) {
+        showBanner('error', '保存失败：' + err.message);
+      }).finally(function () {
+        $('btnSaveRemote').disabled = false;
+      });
+    };
+    if (needInit) {
+      askConfirm(
+        '初始化 Git 仓库并关联远程？',
+        '当前目录尚未初始化 Git。保存时将执行 git init、把 origin 设为 ' + input + '，并更新 package.json 的 repository 字段（不会自动提交或推送代码）。',
+        '初始化并保存',
+        doSave
+      );
+    } else {
+      doSave();
+    }
+  }
+
+  function handleAction(kind) {
+    var skipBuild = $('optSkipTestsBuild').checked;
+    var skipLocal = $('optSkipTestsBuild').checked;
+    var baseUrl = $('inputBaseUrl').value.trim();
+    if (kind === 'dev' || kind === 'app-window' || kind === 'dashboard' || kind === 'build') {
+      startTask(kind, { skipTests: skipBuild });
+      return;
+    }
+    if (kind === 'release-dry') {
+      startTask('release', { spec: currentSpec, tag: selectedTag, branch: selectedBranch, dryRun: true });
+      return;
+    }
+    if (kind === 'release-local') {
+      startTask('release', { local: true, spec: currentSpec, tag: selectedTag, skipTests: skipLocal, baseUrl: baseUrl });
+      return;
+    }
+    if (kind === 'release-cloud') {
+      var current = overview ? overview.version : '0.0.0';
+      var next = selectedTag ? selectedTag.replace(/^desktop-v/, '') : bumpVersion(current, currentSpec);
+      var repo = overview && overview.git.repo ? overview.git.repo : '（未识别 GitHub 仓库，请先在上方配置）';
+      var targetBranch = selectedBranch || (overview && overview.git.branch) || '';
+      var body;
+      if (selectedTag) {
+        body = '将推送已有标签 ' + selectedTag + ' 到 ' + repo + '（不会修改版本号或创建提交）。如果远程已存在该标签，会拒绝覆盖并提示前往 Actions 重跑。';
+      } else if (currentSpec === 'keep') {
+        body = '将保持 package.json 版本不变（v' + current + '），直接创建并推送标签 desktop-v' + next +
+          ' 到 ' + repo + '。如果该标签已存在，脚本会拒绝并提示你先选择递增档位。推送后由 GitHub Actions 自动构建发布。';
+      } else {
+        body = '将自动把 package.json 从 v' + current + ' 升至 v' + next +
+          '、同步全部内置插件版本、创建 release 提交并推送标签 desktop-v' + next + ' 到 ' + repo +
+          '。推送后由 GitHub Actions 自动构建安装包与更新清单，已安装用户可在「维护」页检查升级。';
+      }
+      if (targetBranch) body = '发布分支：' + targetBranch + '。\n' + body;
+      askConfirm('发布 aimux v' + next + ' 到 GitHub Releases？', body, '确认发布', function () {
+        startTask('release', { spec: currentSpec, tag: selectedTag, branch: selectedBranch });
+      });
+    }
+  }
+
+  document.querySelectorAll('[data-run]').forEach(function (btn) {
+    btn.addEventListener('click', function () { handleAction(btn.getAttribute('data-run')); });
+  });
+  document.querySelectorAll('[data-spec]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      currentSpec = btn.getAttribute('data-spec');
+      document.querySelectorAll('[data-spec]').forEach(function (b) {
+        var active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      updateVersionPreview();
+    });
+  });
+
+  $('btnConfirmCancel').addEventListener('click', function () { pendingConfirm = null; $('confirmDialog').close(); });
+  $('btnConfirmOk').addEventListener('click', function () {
+    var fn = pendingConfirm;
+    pendingConfirm = null;
+    $('confirmDialog').close();
+    if (fn) fn();
+  });
+  $('btnSaveRemote').addEventListener('click', saveRemote);
+  $('inputGithubRepo').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); saveRemote(); }
+  });
+  $('selectBranch').addEventListener('change', function (e) {
+    selectedBranch = e.target.value;
+    var isNonMain = selectedBranch && selectedBranch !== 'main' && selectedBranch !== 'master';
+    $('branchHint').hidden = !isNonMain;
+    if (isNonMain) $('branchHint').textContent = '提示：当前选择的是非主分支 ' + selectedBranch + '，将按你的选择从该分支发布。';
+  });
+  $('selectTag').addEventListener('change', function (e) {
+    selectedTag = e.target.value;
+    updateVersionPreview();
+  });
+  $('btnRefresh').addEventListener('click', refreshOverview);
+  $('btnStop').addEventListener('click', function () { api('/api/stop', { method: 'POST', body: {} }).then(pollTask); });
+  $('btnOpenBundle').addEventListener('click', function () {
+    api('/api/open', { method: 'POST', body: { target: 'bundle' } }).then(function (r) { if (!r.ok) showBanner('error', r.error); });
+  });
+  $('btnOpenLogs').addEventListener('click', function () {
+    api('/api/open', { method: 'POST', body: { target: 'logs' } }).then(function (r) { if (!r.ok) showBanner('error', r.error); });
+  });
+  $('btnGenManifest').addEventListener('click', function () {
+    startTask('manifest', { baseUrl: $('inputBaseUrl').value.trim() });
+  });
+  $('btnClearLogs').addEventListener('click', function () { logLines = []; logView.textContent = ''; });
+  $('btnCopyLogs').addEventListener('click', function () {
+    var text = logLines.join('\n');
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { showBanner('success', '日志已复制到剪贴板'); });
+  });
+
+  if (!token) {
+    showBanner('error', '缺少访问令牌，请通过根目录 desktop-studio.cmd 启动并打开工作台。');
+  } else {
+    refreshOverview();
+    pollTask();
+    window.setInterval(pollTask, 600);
+  }
+})();

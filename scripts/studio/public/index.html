@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>aimux 桌面工作台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="./favicon.png" alt="" width="22" height="22" />
+        <strong>aimux</strong>
+        <span class="subtitle">桌面工作台</span>
+        <span id="versionBadge" class="badge">v…</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="taskPill" class="pill idle">空闲</span>
+        <button id="btnRefresh" type="button" class="btn secondary sm">重新体检</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="health-grid" aria-label="环境体检">
+        <div class="health-card" id="hcNode"><span class="dot"></span><div><strong>Node.js</strong><small>检测中…</small></div></div>
+        <div class="health-card" id="hcRust"><span class="dot"></span><div><strong>Rust MSVC</strong><small>检测中…</small></div></div>
+        <div class="health-card" id="hcGit"><span class="dot"></span><div><strong>Git 工作区</strong><small>检测中…</small></div></div>
+        <div class="health-card" id="hcRemote"><span class="dot"></span><div><strong>GitHub 远程</strong><small>检测中…</small></div></div>
+        <div class="health-card" id="hcBackend"><span class="dot"></span><div><strong>本地后端 :4783</strong><small>检测中…</small></div></div>
+        <div class="health-card" id="hcVite"><span class="dot"></span><div><strong>Vite 热更新 :5173</strong><small>检测中…</small></div></div>
+      </section>
+
+      <section class="cards">
+        <article class="card">
+          <div class="card-head">
+            <h2>本机启动</h2>
+            <p>启动本地调试环境或独立桌面窗口</p>
+          </div>
+          <div class="action-list">
+            <div class="action-row">
+              <div><strong>开发调试窗口</strong><small>自动起后端 + Vite 热更新 + Tauri 原生窗口（首次编译 Rust 需几分钟）</small></div>
+              <button type="button" class="btn primary" data-run="dev">启动调试</button>
+            </div>
+            <div class="action-row">
+              <div><strong>零编译桌面窗口</strong><small>无需 Rust，调用系统浏览器独立应用窗，关闭窗口自动停止服务</small></div>
+              <button type="button" class="btn" data-run="app-window">打开窗口</button>
+            </div>
+            <div class="action-row">
+              <div><strong>仅启动本地后端</strong><small>在 127.0.0.1:4783 提供管理面板与 API，不打开额外窗口</small></div>
+              <button type="button" class="btn" data-run="dashboard">启动后端</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>本地打包</h2>
+            <p>在本机编译 Windows 安装包（MSI / EXE）</p>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="optSkipTestsBuild" />
+            <span>跳过测试（--skip-tests，日常快速验证时使用）</span>
+          </label>
+          <div class="button-row">
+            <button type="button" class="btn primary" data-run="build">开始打包</button>
+            <button type="button" class="btn secondary" id="btnOpenBundle">打开产物目录</button>
+          </div>
+          <div class="artifacts">
+            <h3>已有产物</h3>
+            <ul id="artifactList"><li class="muted">尚未构建或正在读取…</li></ul>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>一键发布</h2>
+            <p>默认保持当前版本号，需要发新版时再选择递增档位</p>
+          </div>
+          <div class="remote-box">
+            <div class="remote-head">
+              <span>GitHub 远程</span>
+              <span id="remoteHint" class="muted">保存时自动写入 git origin 与 package.json</span>
+            </div>
+            <div class="remote-form">
+              <input type="text" id="inputGithubRepo" placeholder="owner/repo 或 git@github.com:owner/repo.git" autocomplete="off" spellcheck="false" />
+              <button type="button" class="btn sm" id="btnSaveRemote">保存</button>
+            </div>
+          </div>
+          <div class="release-source">
+            <label class="field">
+              <span>发布分支</span>
+              <select id="selectBranch"></select>
+            </label>
+            <label class="field">
+              <span>标签（Tag）</span>
+              <select id="selectTag"></select>
+            </label>
+          </div>
+          <p id="branchHint" class="branch-hint" hidden></p>
+          <div class="segmented four" role="radiogroup" aria-label="版本号处理">
+            <button type="button" role="radio" aria-checked="true" class="active" data-spec="keep">保持不变</button>
+            <button type="button" role="radio" aria-checked="false" data-spec="patch">补丁 +1</button>
+            <button type="button" role="radio" aria-checked="false" data-spec="minor">次版本 +1</button>
+            <button type="button" role="radio" aria-checked="false" data-spec="major">主版本 +1</button>
+          </div>
+          <p class="version-preview">版本预览：<code id="versionPreview">…</code></p>
+          <div class="button-row">
+            <button type="button" class="btn secondary" data-run="release-dry">预演检查</button>
+            <button type="button" class="btn primary" data-run="release-cloud">发布到 GitHub</button>
+          </div>
+          <details class="local-release">
+            <summary>本地出包并生成更新清单（不推送 Git）</summary>
+            <label class="field">
+              <span>公网下载地址前缀（HTTPS）</span>
+              <input type="url" id="inputBaseUrl" placeholder="https://…/releases/latest/download" />
+            </label>
+            <p class="hint-text">跟随上方版本选择（默认保持当前版本不变），跑测试、构建安装包并生成清单，不推送 Git。</p>
+            <div class="button-row">
+              <button type="button" class="btn" data-run="release-local">本地出包 + 生成清单</button>
+              <button type="button" class="btn secondary" id="btnGenManifest">仅生成清单</button>
+            </div>
+          </details>
+        </article>
+      </section>
+
+      <section class="console-card" aria-label="任务日志">
+        <div class="console-head">
+          <div class="console-title">
+            <h2>任务日志</h2>
+            <span id="taskLabel" class="muted">选择上方任一操作开始，日志将实时显示在这里</span>
+          </div>
+          <div class="console-actions">
+            <button type="button" class="btn danger sm" id="btnStop" disabled>停止任务</button>
+            <button type="button" class="btn secondary sm" id="btnCopyLogs">复制日志</button>
+            <button type="button" class="btn secondary sm" id="btnClearLogs">清空显示</button>
+            <button type="button" class="btn secondary sm" id="btnOpenLogs">打开日志目录</button>
+          </div>
+        </div>
+        <div id="banner" class="banner" hidden></div>
+        <pre id="logView" class="log-view" tabindex="0" aria-live="polite">等待操作…</pre>
+      </section>
+    </main>
+
+    <dialog id="confirmDialog" class="confirm-dialog">
+      <h3 id="confirmTitle">确认发布？</h3>
+      <p id="confirmBody"></p>
+      <div class="button-row end">
+        <button type="button" class="btn secondary" id="btnConfirmCancel">取消</button>
+        <button type="button" class="btn primary" id="btnConfirmOk">确认</button>
+      </div>
+    </dialog>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

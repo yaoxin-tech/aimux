@@ -1,0 +1,52 @@
+{
+  "id": "token-saver",
+  "name": "Token Saver",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "description": "内容感知的工具输出压缩：JSON 去 null、日志折叠、测试只留失败、diff 留变更块、超长头尾截断；rg/grep 搜索结果识别为 search 类型、原样透传不删减。hooks / 输出过滤 / 包装器 / HTTP 代理四种接入；包装器带捕获上限（默认 32MB，超出留尾部）与递归保护，透传也留记录，原文可回查。Z Code / Cursor 可选全自动模式（hook 自动改道重命令）。",
+  "entry": "./main.js",
+  "capabilities": [
+    "compress",
+    "wrapper",
+    "proxy",
+    "dashboard-page"
+  ],
+  "skills": [
+    "aimux-token-saver"
+  ],
+  "hosts": {
+    "minLevel": 1,
+    "maxLevel": 3
+  },
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 全自动：hook 自动把重命令（npm/git/mvn 等）改道 aimux 压缩，无需 Agent 配合",
+      "description": "注册 PreToolUse hook 自动改写 Bash 命令；不勾选则用技能引导模式（Agent 自行决定何时压缩）。仅对 Z Code 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": false
+    },
+    {
+      "key": "cursorAuto",
+      "label": "Cursor 全自动：hook 自动把重命令（npm/git/mvn 等）改道 aimux 压缩，无需 Agent 配合",
+      "description": "往 hooks.json 注册 PreToolUse hook 自动改写 Shell 命令（Cursor 的 hook 层兼容 Claude Code，已在二进制中核实 updatedInput 生效）；不勾选则用技能引导模式。仅对 Cursor 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "cursor"
+      ],
+      "default": false
+    },
+    {
+      "key": "atlasAuto",
+      "label": "AtlasBuddy 全自动：hook 自动把重命令（npm/git/mvn 等）改道 aimux 压缩，无需 Agent 配合",
+      "description": "注册 PreToolUse hook 自动改写终端命令（该端的 hook 层兼容 Claude Code，matcher 写 Bash 会自动映射到它的终端工具——官方文档核实 updatedInput 生效）；不勾选则用技能引导模式。仅对 AtlasBuddy 生效，安装后可经重装/升级翻转。",
+      "hosts": [
+        "atlasbuddy"
+      ],
+      "default": false
+    }
+  ]
+}

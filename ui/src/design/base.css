@@ -1,0 +1,198 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #app { height: 100%; }
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Native shell: subtle Mica/Acrylic hint over an opaque-leaning theme base.
+   Even if DWM Mica lags a theme switch or is unavailable, light mode stays
+   light and dark mode never exposes a white backdrop behind dark cards. */
+:root[data-desktop="true"] {
+  --bg-page: rgb(245 246 248 / 80%);
+  --bg-sidebar: rgb(255 255 255 / 82%);
+  --bg-topbar: rgb(245 246 248 / 90%);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-desktop="true"]:not([data-theme="light"]) {
+    --bg-page: rgb(9 10 15 / 88%);
+    --bg-sidebar: rgb(13 15 21 / 88%);
+    --bg-topbar: rgb(9 10 15 / 92%);
+  }
+}
+:root[data-desktop="true"][data-theme="dark"] {
+  --bg-page: rgb(9 10 15 / 88%);
+  --bg-sidebar: rgb(13 15 21 / 88%);
+  --bg-topbar: rgb(9 10 15 / 92%);
+}
+:root[data-desktop="true"] .card { background: color-mix(in srgb, var(--bg-surface) 94%, transparent); }
+
+button, input, select, textarea { font: inherit; }
+button { color: inherit; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: none; }
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+::selection { background: var(--accent-soft); color: var(--text-primary); }
+
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+code, pre, .mono { font-family: var(--font-mono); font-size: 0.92em; }
+.num, kbd, time { font-variant-numeric: tabular-nums; }
+
+/* Unified micro-motion (120–180ms ease-out) */
+.route-enter-active, .route-leave-active { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-base) var(--ease-out); }
+.route-enter-from { opacity: 0; transform: translateY(4px); }
+.route-leave-to { opacity: 0; }
+.pop-enter-active, .pop-leave-active { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.99); }
+
+/* Contextual help affordance */
+.help-tip {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  vertical-align: 1px;
+}
+.help-tip:hover { border-color: var(--accent); color: var(--accent); }
+
+:root[data-density="compact"] {
+  --row-py: 6px;
+  --card-p: 10px;
+  --control-h: 26px;
+}
+
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.select {
+  appearance: none;
+  height: var(--control-h, 30px);
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.select:hover { border-color: var(--border-strong); background-color: var(--bg-hover); }
+
+.text-input {
+  height: var(--control-h, 30px);
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  transition: border-color 130ms ease, box-shadow 130ms ease;
+}
+.text-input:hover { border-color: var(--border-strong); }
+.text-input:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.text-input[aria-invalid="true"] { border-color: var(--danger); }
+.text-input::placeholder { color: var(--text-muted); }
+
+.field-error { margin: 4px 0 0; color: var(--danger); font-size: 11px; line-height: 1.4; }
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 7%), transparent);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+:root:not([data-theme="dark"]) .skeleton::after {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 65%), transparent);
+}
+@keyframes shimmer { to { transform: translateX(100%); } }
+
+.clickable-card { transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease; }
+.clickable-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-popover); }
+.clickable-card:active { transform: translateY(0.5px); }
+
+.clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.muted { color: var(--text-secondary); }
+.subtle { color: var(--text-muted); }
+.danger-text { color: var(--danger); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+:root[data-motion="reduced"] .skeleton::after { display: none; }

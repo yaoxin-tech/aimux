@@ -1,0 +1,56 @@
+{
+  "id": "permission-gate",
+  "name": "Permission Gate 权限门禁",
+  "version": "0.6.0",
+  "engines": {
+    "aimux": ">=0.6.0"
+  },
+  "description": "统一权限门禁（plan-gate 思想）：按规则自动放行/拒绝敏感操作或转人工——按工具 kind（read/edit/delete/execute…）与命令/路径模式匹配，另有 Plan 模式（拒绝一切写入与执行，逼 agent 先出计划再动手）。点位：ACP 桥中间件（跨所有经桥 agent 统一生效）；zcode / claude-code / cursor / atlasbuddy 的 PreToolUse hook（permissionDecision 输出，claude-code 原生、其余待验证）。决策（含转人工）全量记录。",
+  "entry": "./main.js",
+  "capabilities": [
+    "permission-gate",
+    "dashboard-page"
+  ],
+  "hosts": {
+    "minLevel": 1,
+    "maxLevel": 1
+  },
+  "installOptions": [
+    {
+      "key": "zcodeAuto",
+      "label": "Z Code 门禁 hook：PreToolUse 拦截每次工具调用，按规则自动放行/拒绝（待验证）",
+      "description": "往共享插件 hooks.json 合并 PreToolUse 片段；zcode 是否执行 permissionDecision 输出待实测（token-saver 的 updatedInput 已实测）——失效则全部转人工，不会错放。仅对 Z Code 生效。",
+      "hosts": [
+        "zcode"
+      ],
+      "default": true
+    },
+    {
+      "key": "claudeAuto",
+      "label": "Claude Code 门禁 hook：PreToolUse 拦截每次工具调用，按规则自动放行/拒绝",
+      "description": "往 settings.json 注册 PreToolUse hook；permissionDecision 是 Claude Code 原生契约（文档明确）。仅对 Claude Code 生效。",
+      "hosts": [
+        "claude-code"
+      ],
+      "default": true
+    },
+    {
+      "key": "cursorAuto",
+      "label": "Cursor 门禁 hook：PreToolUse 拦截每次工具调用，按规则自动放行/拒绝（待验证）",
+      "description": "往 hooks.json 注册 PreToolUse hook；cursor 的 hook 层兼容 Claude Code（updatedInput 已在二进制核实），permissionDecision 输出待实测——失效则全部转人工，不会错放。仅对 Cursor 生效。",
+      "hosts": [
+        "cursor"
+      ],
+      "default": true
+    },
+    {
+      "key": "atlasAuto",
+      "label": "AtlasBuddy 门禁 hook：PreToolUse 拦截每次工具调用，按规则自动放行/拒绝（待验证）",
+      "description": "注册 PreToolUse hook（Bash 映射其终端工具）；该端 hook 层兼容 Claude Code（updatedInput 官方文档核实），permissionDecision 输出待实测——失效则全部转人工，不会错放。仅对 AtlasBuddy 生效。",
+      "hosts": [
+        "atlasbuddy"
+      ],
+      "default": true
+    }
+  ]
+}

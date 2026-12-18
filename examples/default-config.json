@@ -1,0 +1,20 @@
+{
+  "dashboard": { "enabled": true, "host": "127.0.0.1", "port": 4783, "openOnStart": true },
+  "records": { "maxFileMB": 10 },
+  "plugins": {
+    "token-saver": {
+      "enabled": true,
+      "maxChars": 6000,
+      "minSavingsChars": 64,
+      "compressTools": ["Bash"],
+      "exclude": { "commandPatterns": ["^make "], "toolNames": [] },
+      "customRules": []
+    },
+    "model-switch": {
+      "enabled": true,
+      "keepRecentTurns": 4,
+      "cardMaxLines": 8,
+      "contextWarnChars": 120000
+    }
+  }
+}

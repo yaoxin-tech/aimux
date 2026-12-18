@@ -1,0 +1,542 @@
+#!/usr/bin/env node
+/**
+ * aimux Desktop Studio — 本机启动 / 本地打包 / 一键发布 统一操作页。
+ *
+ * 安全边界：
+ * - 仅绑定 127.0.0.1（默认 4785，被占用时回退随机端口）；
+ * - 启动时生成一次性随机 token，所有 /api/* 请求必须携带 `x-aimux-studio-token` 头，
+ *   并校验 Host 为 loopback，防止跨站请求 / DNS rebinding 触发构建或 git push；
+ * - 单任务互斥（避免 cargo 锁竞争与 git 并发写）；
+ * - 「停止」只终止本工作台自己 spawn 的子进程树，绝不触碰用户其他进程；
+ * - 不修改任何机器级 / 全局环境变量。
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { resolveRustToolchain, checkMsvcHost, collectInstallers } from '../desktop.mjs';
+import { parseGithubRepo, desktopManifestUrlOf } from '../../src/client/lib/desktopUpdate.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PUBLIC_DIR = path.join(ROOT, 'scripts', 'studio', 'public');
+const MAX_LOG_BYTES = 512 * 1024;
+const DEFAULT_PORT = 4785;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function probeUrl(url, timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+
+function runCapture(cmd, args, env = process.env, cwd = ROOT) {
+  const res = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', windowsHide: true });
+  return res.status === 0 ? String(res.stdout || '').trim() : '';
+}
+
+export function collectStudioOverview(env = process.env, rootDir = ROOT) {
+  const pkg = readJson(path.join(rootDir, 'package.json')) || {};
+  const toolchain = resolveRustToolchain(env);
+  const msvc = toolchain
+    ? checkMsvcHost(runCapture('rustc', ['-vV'], toolchain.env, rootDir), process.platform)
+    : { ok: false, host: '' };
+
+  const insideGit = runCapture('git', ['rev-parse', '--is-inside-work-tree'], env, rootDir) === 'true';
+  const hasCommits = insideGit && spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: rootDir, env, windowsHide: true }).status === 0;
+  const branch = !insideGit
+    ? ''
+    : (hasCommits
+      ? runCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], env, rootDir)
+      : runCapture('git', ['symbolic-ref', '--short', 'HEAD'], env, rootDir));
+  const remoteUrl = insideGit ? runCapture('git', ['config', '--get', 'remote.origin.url'], env, rootDir) : '';
+  const localBranches = insideGit ? runCapture('git', ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], env, rootDir).split(/\r?\n/).filter(Boolean) : [];
+  const remoteBranches = insideGit
+    ? runCapture('git', ['for-each-ref', '--format=%(refname:short)', 'refs/remotes'], env, rootDir)
+      .split(/\r?\n/).filter((b) => b && !b.endsWith('/HEAD') && !localBranches.includes(b))
+    : [];
+  const branches = [...localBranches, ...remoteBranches];
+  const tags = insideGit ? runCapture('git', ['tag', '-l', 'desktop-v*'], env, rootDir).split(/\r?\n/).filter(Boolean).sort().reverse() : [];
+  const dirtyCount = insideGit
+    ? runCapture('git', ['status', '--porcelain'], env, rootDir).split(/\r?\n/).filter(Boolean).length
+    : 0;
+  const remoteRepo = parseGithubRepo(remoteUrl);
+  const pkgRepo = parseGithubRepo(pkg.repository);
+  const repo = pkgRepo || remoteRepo;
+  const manifestUrl = desktopManifestUrlOf(pkg, env, pkg);
+
+  const bundleDir = path.join(rootDir, 'src-tauri', 'target', 'release', 'bundle');
+  const installers = collectInstallers(bundleDir).map((item) => ({
+    name: path.basename(item.path),
+    path: item.path,
+    sizeBytes: item.sizeBytes,
+  }));
+  const manifestPath = path.join(bundleDir, 'desktop-manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    installers.push({ name: 'desktop-manifest.json', path: manifestPath, sizeBytes: fs.statSync(manifestPath).size });
+  }
+
+  return {
+    ok: true,
+    root: rootDir,
+    version: pkg.version || '0.0.0',
+    node: { ok: Number(process.versions.node.split('.')[0]) >= 18, version: process.version },
+    rust: {
+      ok: Boolean(toolchain && msvc.ok),
+      cargoVersion: toolchain?.cargoVersion || '',
+      host: msvc.host || '',
+      error: !toolchain ? '未检测到 Rust 工具链（云端发布可不装）' : (!msvc.ok ? `需要 MSVC 工具链，当前为 ${msvc.host}` : ''),
+    },
+    git: {
+      ok: insideGit,
+      hasCommits,
+      branch,
+      branches,
+      tags,
+      remoteUrl,
+      repo,
+      dirtyCount,
+      readyForCloudRelease: Boolean(insideGit && hasCommits && remoteRepo && !dirtyCount),
+    },
+    manifestUrl,
+    paths: {
+      bundleDir,
+      logsDir: path.join(env.AIMUX_HOME || path.join(env.USERPROFILE || env.HOME || '', '.aimux'), 'logs'),
+    },
+    installers,
+  };
+}
+
+const ALLOWED_ACTIONS = new Set(['dev', 'app-window', 'dashboard', 'build', 'manifest', 'release']);
+
+export function buildTaskCommand(action, payload = {}, currentVersion = '0.0.0') {
+  if (!ALLOWED_ACTIONS.has(action)) {
+    return { ok: false, error: `不支持的操作：${action}` };
+  }
+  const node = process.execPath;
+  switch (action) {
+    case 'dev':
+      return { ok: true, longRunning: true, label: '本机开发调试（Vite 热更新 + 桌面窗口）', cmd: node, args: ['scripts/desktop.mjs', 'dev'] };
+    case 'app-window':
+      return { ok: true, longRunning: true, label: '零编译桌面窗口（关窗自动退出服务）', cmd: node, args: ['bin/aimux.js', 'desktop', '--port', '4783'] };
+    case 'dashboard':
+      return { ok: true, longRunning: true, label: '本地管理后端（127.0.0.1:4783）', cmd: node, args: ['bin/aimux.js', 'dashboard', '--port', '4783'] };
+    case 'build': {
+      const args = ['scripts/desktop.mjs', 'build'];
+      if (payload.skipTests) args.push('--skip-tests');
+      return { ok: true, longRunning: false, label: '本地打包 Windows 安装包', cmd: node, args };
+    }
+    case 'manifest': {
+      const args = ['scripts/build-desktop-manifest.mjs'];
+      const baseUrl = String(payload.baseUrl || '').trim();
+      if (baseUrl) {
+        if (!/^https:\/\//i.test(baseUrl)) return { ok: false, error: '公网下载地址必须是 HTTPS' };
+        args.push('--base-url', baseUrl);
+      }
+      return { ok: true, longRunning: false, label: '生成桌面更新清单', cmd: node, args };
+    }
+    case 'release': {
+      const spec = ['patch', 'minor', 'major'].includes(payload.spec) ? payload.spec : 'keep';
+      const branch = String(payload.branch || '').trim();
+      if (branch && (branch.startsWith('-') || /[\s~^:?*[\]\\]/.test(branch) || branch.includes('..'))) {
+        return { ok: false, error: `非法分支名：${branch}` };
+      }
+      const tag = String(payload.tag || '').trim();
+      if (tag && !/^desktop-v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag)) {
+        return { ok: false, error: `非法发布标签：${tag}` };
+      }
+      const target = tag ? `标签 ${tag}` : (spec === 'keep' ? `保持 v${currentVersion}` : `v${currentVersion} → ${spec}`);
+      const args = ['scripts/release-desktop.mjs'];
+      if (payload.local) {
+        args.push('--local');
+        if (tag) args.push('--tag', tag);
+        else if (spec !== 'keep') args.push(spec);
+        if (payload.skipTests) args.push('--skip-tests');
+        const baseUrl = String(payload.baseUrl || '').trim();
+        if (baseUrl) {
+          if (!/^https:\/\//i.test(baseUrl)) return { ok: false, error: '公网下载地址必须是 HTTPS' };
+          args.push('--base-url', baseUrl);
+        }
+      } else {
+        if (payload.dryRun) args.push('--dry-run');
+        else args.push('--yes');
+        if (tag) args.push('--tag', tag);
+        else if (spec !== 'keep') args.push(spec);
+      }
+      if (branch) args.push('--branch', branch);
+      return { ok: true, longRunning: false, label: `一键发布 ${target}${branch ? ` (${branch})` : ''}`, cmd: node, args };
+    }
+    default:
+      return { ok: false, error: `不支持的操作：${action}` };
+  }
+}
+
+/**
+ * Normalize user-entered GitHub repository forms (`owner/repo`, `github:owner/repo`,
+ * HTTPS or SSH URL) into a strict `owner/repo` slug and canonical remote URL.
+ */
+export function normalizeGithubRemote(input) {
+  const raw = String(input || '').trim();
+  if (!raw || /[\s;&|`$<>\\]/.test(raw)) return null;
+  let repo = parseGithubRepo(raw);
+  if (!repo) {
+    const plain = raw.match(/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+    repo = plain ? plain[1] : '';
+  }
+  const m = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9_.-]{1,100})$/.exec(repo);
+  if (!m || m[2] === '.' || m[2] === '..' || m[2].endsWith('.')) return null;
+  const slug = `${m[1]}/${m[2]}`;
+  const useSsh = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/)/i.test(raw);
+  const url = useSsh ? `git@github.com:${slug}.git` : `https://github.com/${slug}.git`;
+  return { repo: slug, url };
+}
+
+/**
+ * Set or update `origin` in the Studio project and keep package.json `repository`
+ * in sync (used by the client to derive its default desktop update manifest URL).
+ * Never commits or pushes.
+ */
+export function configureGithubRemote({ input, init = false } = {}, { rootDir = ROOT, env = process.env } = {}) {
+  const parsed = normalizeGithubRemote(input);
+  if (!parsed) {
+    return { ok: false, status: 400, error: '无法识别的 GitHub 仓库，请填写 owner/repo、https://github.com/owner/repo 或 git@github.com:owner/repo.git' };
+  }
+  const git = (args) => spawnSync('git', args, { cwd: rootDir, env, encoding: 'utf8', windowsHide: true });
+  const inside = git(['rev-parse', '--is-inside-work-tree']);
+  let initialized = false;
+  if (inside.status !== 0 || String(inside.stdout).trim() !== 'true') {
+    if (!init) {
+      return { ok: false, status: 409, needInit: true, error: '当前目录尚未初始化 Git 仓库，确认后可在保存时一并执行 git init' };
+    }
+    const created = git(['init']);
+    if (created.status !== 0) {
+      return { ok: false, status: 500, error: `git init 失败：${String(created.stderr || '').trim()}` };
+    }
+    initialized = true;
+  }
+
+  const existing = git(['config', '--get', 'remote.origin.url']);
+  const currentUrl = existing.status === 0 ? String(existing.stdout).trim() : '';
+  let action = 'unchanged';
+  if (!currentUrl) {
+    const added = git(['remote', 'add', 'origin', parsed.url]);
+    if (added.status !== 0) return { ok: false, status: 500, error: `添加 origin 失败：${String(added.stderr || '').trim()}` };
+    action = 'added';
+  } else if (currentUrl !== parsed.url) {
+    const updated = git(['remote', 'set-url', 'origin', parsed.url]);
+    if (updated.status !== 0) return { ok: false, status: 500, error: `更新 origin 失败：${String(updated.stderr || '').trim()}` };
+    action = 'updated';
+  }
+
+  let pkgUpdated = false;
+  const pkgPath = path.join(rootDir, 'package.json');
+  const pkg = readJson(pkgPath);
+  const nextRepository = `github:${parsed.repo}`;
+  if (pkg && pkg.repository !== nextRepository) {
+    pkg.repository = nextRepository;
+    fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+    pkgUpdated = true;
+  }
+  return { ok: true, repo: parsed.repo, remoteUrl: parsed.url, action, initialized, pkgUpdated };
+}
+
+function openBrowser(url) {
+  try {
+    if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { stdio: 'ignore', detached: true, windowsHide: true }).unref();
+    else if (process.platform === 'darwin') spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
+    else spawn('xdg-open', [url], { stdio: 'ignore', detached: true }).unref();
+  } catch { /* 打印 URL 供手动打开 */ }
+}
+
+function openInExplorer(targetPath) {
+  if (!targetPath || !fs.existsSync(targetPath)) return { ok: false, error: '路径不存在，请先完成构建' };
+  try {
+    if (process.platform === 'win32') spawn('explorer.exe', [targetPath], { stdio: 'ignore', detached: true }).unref();
+    else if (process.platform === 'darwin') spawn('open', [targetPath], { stdio: 'ignore', detached: true }).unref();
+    else spawn('xdg-open', [targetPath], { stdio: 'ignore', detached: true }).unref();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+const readBody = (req) => new Promise((resolve) => {
+  const chunks = [];
+  let size = 0;
+  req.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > 64 * 1024) { req.destroy(); return; }
+    chunks.push(chunk);
+  });
+  req.on('end', () => {
+    try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+    catch { resolve({}); }
+  });
+});
+
+function defaultKillTree(child) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    child.kill('SIGTERM');
+  }
+}
+
+export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.randomBytes(24).toString('hex'), spawnFn = spawn, killTreeFn = defaultKillTree, rootDir = ROOT } = {}) {
+  let current = null;
+  let seq = 0;
+
+  const pushLog = (text) => {
+    if (!current) return;
+    for (const line of String(text).split(/\r?\n/)) {
+      if (!line) continue;
+      current.logs.push({ seq: ++seq, text: line });
+    }
+    while (current.logs.length > 2000) current.logs.shift();
+  };
+
+  const stopCurrent = () => {
+    if (!current || current.status !== 'running' || !current.child) {
+      return { ok: false, error: '当前没有正在运行的任务' };
+    }
+    const pid = current.child.pid;
+    current.stopping = true;
+    pushLog(`[studio] 正在停止任务（PID ${pid}）…`);
+    try {
+      killTreeFn(current.child);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const host = String(req.headers.host || '');
+    if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden host');
+      return;
+    }
+    const url = new URL(req.url, `http://${host}`);
+    const send = (code, body, type = 'application/json; charset=utf-8') => {
+      res.writeHead(code, {
+        'content-type': type,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        ...(type.startsWith('text/html') ? { 'content-security-policy': CSP } : {}),
+      });
+      res.end(body);
+    };
+    const sendJson = (code, data) => send(code, JSON.stringify(data));
+
+    if (url.pathname.startsWith('/api/')) {
+      if (req.headers['x-aimux-studio-token'] !== token) {
+        sendJson(403, { ok: false, error: '无效的工作台令牌，请从 desktop-studio.cmd 重新打开页面' });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/overview') {
+        const overview = collectStudioOverview(process.env, rootDir);
+        overview.dashboardUp = await probeUrl('http://127.0.0.1:4783/api/health');
+        overview.viteUp = await probeUrl('http://127.0.0.1:5173/');
+        sendJson(200, overview);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/git/remote') {
+        if (current?.status === 'running') {
+          sendJson(409, { ok: false, error: '任务运行中，请等待完成或停止后再修改 Git 远程' });
+          return;
+        }
+        const body = await readBody(req);
+        const result = configureGithubRemote(body, { rootDir });
+        sendJson(result.ok ? 200 : (result.status || 400), result);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/task') {
+        const since = Number(url.searchParams.get('since') || 0);
+        if (!current) {
+          sendJson(200, { ok: true, task: null });
+          return;
+        }
+        sendJson(200, {
+          ok: true,
+          task: {
+            id: current.id,
+            action: current.action,
+            label: current.label,
+            status: current.status,
+            longRunning: current.longRunning,
+            startedAt: current.startedAt,
+            endedAt: current.endedAt,
+            exitCode: current.exitCode,
+            logs: current.logs.filter((l) => l.seq > since),
+          },
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/run') {
+        if (current?.status === 'running') {
+          sendJson(409, { ok: false, error: `任务「${current.label}」正在运行，请先等待完成或停止` });
+          return;
+        }
+        const body = await readBody(req);
+        const pkg = readJson(path.join(ROOT, 'package.json')) || {};
+        const plan = buildTaskCommand(body.action, body, pkg.version || '0.0.0');
+        if (!plan.ok) {
+          sendJson(400, plan);
+          return;
+        }
+        const toolchain = resolveRustToolchain();
+        const childEnv = toolchain?.env || process.env;
+        const task = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          action: body.action,
+          label: plan.label,
+          status: 'running',
+          longRunning: plan.longRunning,
+          startedAt: new Date().toISOString(),
+          endedAt: null,
+          exitCode: null,
+          logs: [],
+          stopping: false,
+          child: null,
+        };
+        current = task;
+        pushLog(`[studio] ${plan.label}`);
+        pushLog(`[studio] $ node ${plan.args.join(' ')}`);
+        const child = spawnFn(plan.cmd, plan.args, {
+          cwd: ROOT,
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        task.child = child;
+        child.stdout.on('data', (chunk) => pushLog(chunk.toString('utf8')));
+        child.stderr.on('data', (chunk) => pushLog(chunk.toString('utf8')));
+        child.on('error', (err) => pushLog(`[studio] 启动失败：${err.message}`));
+        child.on('close', (code) => {
+          task.status = code === 0 ? 'succeeded' : (task.stopping ? 'stopped' : 'failed');
+          task.exitCode = code;
+          task.endedAt = new Date().toISOString();
+          task.child = null;
+          pushLog(`[studio] 任务结束（退出码 ${code ?? 'unknown'}）`);
+        });
+        sendJson(200, { ok: true, id: task.id, label: task.label });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/stop') {
+        sendJson(200, stopCurrent());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/open') {
+        const body = await readBody(req);
+        const overview = collectStudioOverview(process.env, rootDir);
+        const allowed = {
+          root: ROOT,
+          bundle: overview.paths.bundleDir,
+          logs: overview.paths.logsDir,
+        };
+        if (body.target === 'file' && body.path && overview.installers.some((f) => f.path === body.path)) {
+          sendJson(200, openInExplorer(path.dirname(body.path)));
+          return;
+        }
+        if (!allowed[body.target]) {
+          sendJson(400, { ok: false, error: '不允许打开的目录' });
+          return;
+        }
+        sendJson(200, openInExplorer(allowed[body.target]));
+        return;
+      }
+
+      sendJson(404, { ok: false, error: 'not found' });
+      return;
+    }
+
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      send(200, fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8'), 'text/html; charset=utf-8');
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/favicon.png') {
+      const icon = path.join(ROOT, 'src-tauri', 'icons', '32x32.png');
+      if (fs.existsSync(icon)) {
+        send(200, fs.readFileSync(icon), 'image/png');
+        return;
+      }
+    }
+    if (req.method === 'GET' && /^\/[a-z0-9.-]+\.(js|css|png|svg)$/i.test(url.pathname)) {
+      const file = path.join(PUBLIC_DIR, url.pathname.slice(1));
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) {
+        send(200, fs.readFileSync(file), MIME[path.extname(file)] || 'application/octet-stream');
+        return;
+      }
+    }
+    send(404, 'Not found', 'text/plain; charset=utf-8');
+  });
+
+  return new Promise((resolve, reject) => {
+    server.on('error', (err) => {
+      if (err.code === 'EADDRINUSE' && port !== 0) server.listen(0, '127.0.0.1');
+      else reject(err);
+    });
+    server.listen(port, '127.0.0.1', () => {
+      const actualPort = server.address().port;
+      const pageUrl = `http://127.0.0.1:${actualPort}/?token=${token}`;
+      if (open) openBrowser(pageUrl);
+      resolve({
+        server,
+        port: actualPort,
+        token,
+        url: pageUrl,
+        close: () => new Promise((done) => {
+          if (current?.status === 'running') stopCurrent();
+          server.closeAllConnections?.();
+          server.close(() => done());
+        }),
+      });
+    });
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const noOpen = process.argv.includes('--no-open');
+  startStudio({ open: !noOpen }).then((studio) => {
+    process.stdout.write(`\n[ok] aimux 桌面工作台已启动：${studio.url}\n     关闭此终端窗口即可停止工作台（不会修改全局环境）。\n`);
+  }).catch((err) => {
+    process.stderr.write(`[失败] ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}

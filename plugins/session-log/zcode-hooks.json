@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "__AIMUX_RUN__ hook:session-start:zcode", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

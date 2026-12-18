@@ -1,0 +1,7 @@
+{
+  "name": "aimux",
+  "version": "0.3.0",
+  "description": "aimux 本地增效：自动压缩冗长终端命令输出，节省上下文 token。数据仅存本机。",
+  "author": { "name": "aimux" },
+  "keywords": ["token", "compression", "aimux"]
+}

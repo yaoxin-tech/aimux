@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote } from './studio/server.mjs';
+
+test('normalizeGithubRemote accepts owner/repo, HTTPS, SSH and github: forms while rejecting junk', () => {
+  assert.deepEqual(normalizeGithubRemote('acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
+  assert.deepEqual(normalizeGithubRemote('acme/aimux.git'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
+  assert.deepEqual(normalizeGithubRemote('https://github.com/acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
+  assert.deepEqual(normalizeGithubRemote('github:acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
+  assert.deepEqual(normalizeGithubRemote('git@github.com:acme/aimux.git'), { repo: 'acme/aimux', url: 'git@github.com:acme/aimux.git' });
+  for (const bad of ['', 'acme', 'a/b/c', '../secret', 'acme/..', 'acme/repo; rm -rf /', 'acme/re po', 'https://evil.com/acme/repo']) {
+    assert.equal(normalizeGithubRemote(bad), null, bad);
+  }
+});
+
+test('configureGithubRemote requires explicit init outside git and syncs origin + package.json', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-studio-git-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'aimux', version: '0.6.0' }, null, 2));
+
+  const blocked = configureGithubRemote({ input: 'acme/aimux' }, { rootDir: dir });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.needInit, true);
+  assert.equal(fs.existsSync(path.join(dir, '.git')), false);
+
+  const created = configureGithubRemote({ input: 'https://github.com/acme/aimux', init: true }, { rootDir: dir });
+  assert.equal(created.ok, true);
+  assert.equal(created.initialized, true);
+  assert.equal(created.action, 'added');
+  assert.equal(created.pkgUpdated, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).repository, 'github:acme/aimux');
+
+  const switched = configureGithubRemote({ input: 'git@github.com:acme/aimux.git' }, { rootDir: dir });
+  assert.equal(switched.ok, true);
+  assert.equal(switched.initialized, false);
+  assert.equal(switched.action, 'updated');
+  assert.equal(switched.pkgUpdated, false);
+  const overview = collectStudioOverview(process.env, dir);
+  assert.equal(overview.git.ok, true);
+  assert.equal(overview.git.hasCommits, false);
+  assert.ok(overview.git.branch.length > 0);
+  assert.equal(overview.git.remoteUrl, 'git@github.com:acme/aimux.git');
+  assert.equal(overview.git.repo, 'acme/aimux');
+});
+
+test('buildTaskCommand enforces action allowlist and HTTPS release URLs', () => {
+  assert.equal(buildTaskCommand('rm-rf', {}).ok, false);
+  assert.equal(buildTaskCommand('dev', {}).args.join(' '), 'scripts/desktop.mjs dev');
+  assert.equal(buildTaskCommand('app-window', {}).longRunning, true);
+  assert.equal(buildTaskCommand('dashboard', {}).args.join(' '), 'bin/aimux.js dashboard --port 4783');
+  assert.deepEqual(buildTaskCommand('build', { skipTests: true }).args, ['scripts/desktop.mjs', 'build', '--skip-tests']);
+
+  assert.equal(buildTaskCommand('manifest', { baseUrl: 'http://example.com' }).ok, false);
+  assert.deepEqual(
+    buildTaskCommand('manifest', { baseUrl: 'https://example.com/dl' }).args,
+    ['scripts/build-desktop-manifest.mjs', '--base-url', 'https://example.com/dl'],
+  );
+
+  assert.equal(buildTaskCommand('release', { local: true, baseUrl: 'http://example.com' }).ok, false);
+  assert.deepEqual(
+    buildTaskCommand('release', { local: true, baseUrl: 'https://example.com/dl' }).args,
+    ['scripts/release-desktop.mjs', '--local', '--base-url', 'https://example.com/dl'],
+  );
+  assert.deepEqual(
+    buildTaskCommand('release', { local: true, spec: 'patch', skipTests: true, baseUrl: 'https://example.com/dl' }).args,
+    ['scripts/release-desktop.mjs', '--local', 'patch', '--skip-tests', '--base-url', 'https://example.com/dl'],
+  );
+  assert.deepEqual(buildTaskCommand('release', { dryRun: true }, '1.2.3').args, ['scripts/release-desktop.mjs', '--dry-run']);
+  assert.deepEqual(buildTaskCommand('release', { spec: 'minor', dryRun: true }).args, ['scripts/release-desktop.mjs', '--dry-run', 'minor']);
+  assert.deepEqual(buildTaskCommand('release', { spec: 'major' }, '1.2.3').args, ['scripts/release-desktop.mjs', '--yes', 'major']);
+  assert.deepEqual(buildTaskCommand('release', { spec: 'patch', branch: 'main' }, '1.2.3').args, ['scripts/release-desktop.mjs', '--yes', 'patch', '--branch', 'main']);
+  assert.deepEqual(buildTaskCommand('release', { local: true, tag: 'desktop-v0.6.0' }).args, ['scripts/release-desktop.mjs', '--local', '--tag', 'desktop-v0.6.0']);
+  assert.equal(buildTaskCommand('release', { branch: '-evil' }).ok, false);
+  assert.equal(buildTaskCommand('release', { tag: 'v1.0' }).ok, false);
+});
+
+test('collectStudioOverview returns structured health and artifact info', () => {
+  const overview = collectStudioOverview({ ...process.env, AIMUX_HOME: path.join(os.tmpdir(), 'aimux-studio-overview-probe') });
+  assert.equal(overview.ok, true);
+  assert.match(overview.version, /^\d+\.\d+\.\d+/);
+  assert.equal(typeof overview.node.ok, 'boolean');
+  assert.equal(typeof overview.rust.ok, 'boolean');
+  assert.equal(typeof overview.git.ok, 'boolean');
+  assert.ok(Array.isArray(overview.installers));
+  assert.ok(overview.paths.bundleDir.endsWith(path.join('release', 'bundle')));
+});
+
+test('studio HTTP server enforces host/token/CSP, single-task lock, incremental logs and stop', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-studio-test-'));
+  fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: 'aimux', version: '0.6.0' }, null, 2));
+  const children = [];
+  let killedPid = null;
+
+  const fakeSpawn = (cmd, args) => {
+    const child = new EventEmitter();
+    child.pid = 900000 + children.length;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.cmd = cmd;
+    child.args = args;
+    children.push(child);
+    return child;
+  };
+  const fakeKillTree = (child) => {
+    killedPid = child.pid;
+    child.stdout.end();
+    child.stderr.end();
+    setImmediate(() => child.emit('close', 1));
+  };
+
+  const studio = await startStudio({ port: 0, open: false, token: 'secret-test-token', spawnFn: fakeSpawn, killTreeFn: fakeKillTree, rootDir: tmp });
+  t.after(async () => {
+    await studio.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const base = `http://127.0.0.1:${studio.port}`;
+  const auth = { 'x-aimux-studio-token': 'secret-test-token' };
+
+  await t.test('rejects non-loopback Host header and missing token', async () => {
+    const badHost = await fetch(`${base}/api/overview`, { headers: { ...auth, host: 'evil.example.com' } });
+    assert.equal(badHost.status, 403);
+    const noToken = await fetch(`${base}/api/overview`);
+    assert.equal(noToken.status, 403);
+    const badToken = await fetch(`${base}/api/run`, { method: 'POST', headers: { 'x-aimux-studio-token': 'wrong' } });
+    assert.equal(badToken.status, 403);
+  });
+
+  await t.test('serves static shell with strict CSP and no inline scripts', async () => {
+    const page = await fetch(`${base}/`);
+    assert.equal(page.status, 200);
+    const csp = page.headers.get('content-security-policy');
+    assert.match(csp, /script-src 'self'/);
+    assert.doesNotMatch(csp, /unsafe-inline/);
+    const html = await page.text();
+    assert.doesNotMatch(html, /onerror=/i);
+    assert.match(html, /src="\.\/app\.js"/);
+
+    for (const asset of ['/app.js', '/styles.css', '/favicon.png']) {
+      const res = await fetch(`${base}${asset}`);
+      assert.equal(res.status, 200, asset);
+    }
+    const traversal = await fetch(`${base}/..%2f..%2fpackage.json`);
+    assert.equal(traversal.status, 404);
+  });
+
+  await t.test('validates run payloads and blocks path opening outside allowlist', async () => {
+    const badAction = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'format-disk' }),
+    });
+    assert.equal(badAction.status, 400);
+
+    const badUrl = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'manifest', baseUrl: 'http://insecure.example' }),
+    });
+    assert.equal(badUrl.status, 400);
+
+    const badOpen = await fetch(`${base}/api/open`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ target: 'system32' }),
+    });
+    assert.equal(badOpen.status, 400);
+
+    const idleStop = await fetch(`${base}/api/stop`, { method: 'POST', headers: auth, body: '{}' }).then((r) => r.json());
+    assert.equal(idleStop.ok, false);
+  });
+
+  await t.test('configures GitHub remote via API with token check, init confirmation and task lock', async () => {
+    const noAuth = await fetch(`${base}/api/git/remote`, { method: 'POST', body: JSON.stringify({ input: 'acme/aimux' }) });
+    assert.equal(noAuth.status, 403);
+
+    const invalid = await fetch(`${base}/api/git/remote`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ input: 'not-a-repo' }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const needInit = await fetch(`${base}/api/git/remote`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ input: 'acme/aimux' }),
+    });
+    assert.equal(needInit.status, 409);
+    assert.equal((await needInit.json()).needInit, true);
+
+    const start = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'dev' }),
+    });
+    assert.equal(start.status, 200);
+    const locked = await fetch(`${base}/api/git/remote`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ input: 'acme/aimux', init: true }),
+    });
+    assert.equal(locked.status, 409);
+    await fetch(`${base}/api/stop`, { method: 'POST', headers: auth, body: '{}' });
+    await new Promise((r) => setImmediate(r));
+
+    const saved = await fetch(`${base}/api/git/remote`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ input: 'acme/aimux', init: true }),
+    });
+    assert.equal(saved.status, 200);
+    const body = await saved.json();
+    assert.equal(body.repo, 'acme/aimux');
+    const ov = await fetch(`${base}/api/overview`, { headers: auth }).then((r) => r.json());
+    assert.equal(ov.git.ok, true);
+    assert.equal(ov.git.repo, 'acme/aimux');
+    assert.equal(ov.git.remoteUrl, 'https://github.com/acme/aimux.git');
+  });
+
+  await t.test('runs one task at a time, streams incremental logs and stops only its child', async () => {
+    const baseCount = children.length;
+    const start = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'dev' }),
+    });
+    assert.equal(start.status, 200);
+    assert.equal(children.length, baseCount + 1);
+    assert.deepEqual(children[baseCount].args, ['scripts/desktop.mjs', 'dev']);
+
+    const conflict = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'build' }),
+    });
+    assert.equal(conflict.status, 409);
+
+    children[baseCount].stdout.write('line one\n');
+    children[baseCount].stderr.write('warn two\n');
+    const snap = await fetch(`${base}/api/task?since=0`, { headers: auth }).then((r) => r.json());
+    assert.equal(snap.task.status, 'running');
+    const texts = snap.task.logs.map((l) => l.text);
+    assert.ok(texts.some((l) => l.includes('line one')));
+    assert.ok(texts.some((l) => l.includes('warn two')));
+    const maxSeq = Math.max(...snap.task.logs.map((l) => l.seq));
+
+    const stop = await fetch(`${base}/api/stop`, { method: 'POST', headers: auth, body: '{}' }).then((r) => r.json());
+    assert.equal(stop.ok, true);
+    assert.equal(killedPid, children[baseCount].pid);
+    await new Promise((r) => setImmediate(r));
+
+    const afterStop = await fetch(`${base}/api/task?since=${maxSeq}`, { headers: auth }).then((r) => r.json());
+    assert.equal(afterStop.task.status, 'stopped');
+    assert.ok(afterStop.task.logs.every((l) => l.seq > maxSeq));
+
+    const second = await fetch(`${base}/api/run`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'release', dryRun: true }),
+    });
+    assert.equal(second.status, 200);
+    assert.deepEqual(children[baseCount + 1].args, ['scripts/release-desktop.mjs', '--dry-run']);
+    children[baseCount + 1].stdout.end();
+    children[baseCount + 1].emit('close', 0);
+    const done = await fetch(`${base}/api/task?since=0`, { headers: auth }).then((r) => r.json());
+    assert.equal(done.task.status, 'succeeded');
+  });
+});
