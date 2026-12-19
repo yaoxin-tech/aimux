@@ -6,8 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  isRetryableNetworkError,
   parseReleaseArgs,
   resolveTargetVersion,
+  runWithRetry,
 } from './release-desktop.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,7 +56,7 @@ test('release CLI --help works and dry-run safely refuses non-git directory with
   assert.equal(help.status, 0);
   assert.match(help.stdout, /无需本地编译 Rust/);
 
-  const dry = spawnSync(process.execPath, ['scripts/release-desktop.mjs', '--dry-run'], { cwd: ROOT, encoding: 'utf8' });
+  const dry = spawnSync(process.execPath, ['scripts/release-desktop.mjs', '--dry-run', '--allow-dirty'], { cwd: ROOT, encoding: 'utf8' });
   if (dry.status !== 0) {
     assert.match(dry.stderr, /不是 Git 仓库|未配置 git 远程|还没有任何提交/);
   } else {
@@ -134,12 +136,21 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
   assert.equal(keptPkg.repository, 'github:acme/aimux');
   assert.equal(git(repo, ['status', '--porcelain']), '');
   assert.match(git(remote, ['tag']), /desktop-v0\.1\.0/);
+  const firstTagCommit = git(remote, ['rev-list', '-n', '1', 'desktop-v0.1.0']);
 
-  // Re-running the same version must refuse instead of silently bumping or overwriting.
+  // Re-running the same version overwrites the existing local & remote tag with the current commit.
+  fs.writeFileSync(path.join(repo, 'feature.txt'), 'same version, new build\n');
+  git(repo, ['add', 'feature.txt']);
+  git(repo, ['commit', '-m', 'feat: update without bump']);
   const repeat = spawnSync(process.execPath, ['scripts/release-desktop.mjs', '--yes'], { cwd: repo, env, encoding: 'utf8' });
-  assert.notEqual(repeat.status, 0);
-  assert.match(repeat.stderr, /已存在标签 desktop-v0\.1\.0/);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.match(repeat.stdout, /标签 desktop-v0\.1\.0 已存在/);
+  assert.match(repeat.stdout, /已覆盖远程同名标签/);
+  assert.match(repeat.stdout, /本地制品目录：/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version, '0.1.0');
+  const overwrittenTagCommit = git(remote, ['rev-list', '-n', '1', 'desktop-v0.1.0']);
+  assert.notEqual(overwrittenTagCommit, firstTagCommit);
+  assert.equal(overwrittenTagCommit, git(repo, ['rev-parse', 'HEAD']));
 
   // Explicit bump spec increments once and syncs built-in plugins.
   const release = spawnSync(process.execPath, ['scripts/release-desktop.mjs', 'patch', '--yes'], { cwd: repo, env, encoding: 'utf8' });
@@ -160,7 +171,7 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
   assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version, '0.1.2');
   assert.match(git(remote, ['tag']), /desktop-v0\.1\.2/);
 
-  // --tag pushes an existing local tag without creating a commit; refuses if already on remote.
+  // --tag pushes an existing local tag without creating a commit; overwrites if already on remote.
   fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')), version: '0.1.3' }, null, 2));
   git(repo, ['add', 'package.json']);
   git(repo, ['commit', '-m', 'chore(release): desktop v0.1.3']);
@@ -172,6 +183,58 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
   assert.match(git(remote, ['tag']), /desktop-v0\.1\.3/);
 
   const dupTag = spawnSync(process.execPath, ['scripts/release-desktop.mjs', '--tag', 'desktop-v0.1.3', '--yes'], { cwd: repo, env, encoding: 'utf8' });
-  assert.notEqual(dupTag.status, 0);
-  assert.match(dupTag.stderr, /远程已存在标签 desktop-v0\.1\.3/);
+  assert.equal(dupTag.status, 0, dupTag.stderr);
+  assert.match(dupTag.stdout, /已覆盖远程同名标签/);
+  assert.equal(git(repo, ['rev-list', '--count', 'HEAD']), commitsBefore);
+});
+
+test('isRetryableNetworkError distinguishes transient GitHub network failures from fatal errors', () => {
+  assert.equal(isRetryableNetworkError("fatal: unable to access 'https://github.com/acme/aimux.git/': Failed to connect to github.com port 443 after 21057 ms: Timed out"), true);
+  assert.equal(isRetryableNetworkError('fatal: unable to access: Could not resolve host: github.com'), true);
+  assert.equal(isRetryableNetworkError('schannel: next InitializeSecurityContext failed: CRYPT_E_NO_REVOCATION_CHECK (0x80092013) - SSL/TLS error'), true);
+  assert.equal(isRetryableNetworkError('error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: early EOF'), true);
+  assert.equal(isRetryableNetworkError('remote: Repository not found.\nfatal: repository not found'), false);
+  assert.equal(isRetryableNetworkError('remote: Permission denied (publickey).\nfatal: Authentication failed'), false);
+  assert.equal(isRetryableNetworkError('! [rejected]        main -> main (non-fast-forward)'), false);
+  assert.equal(isRetryableNetworkError("fatal: couldn't find remote ref no-such-branch"), false);
+});
+
+test('runWithRetry retries transient network errors and stops immediately on fatal errors', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-retry-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const counterFile = path.join(tmp, 'count.txt');
+  const flakyScript = [
+    "const fs=require('node:fs');",
+    "const f=process.argv[1];",
+    "const n=Number(fs.existsSync(f)?fs.readFileSync(f,'utf8'):'0')+1;",
+    "fs.writeFileSync(f,String(n));",
+    "if(n<3){console.error('fatal: unable to access: Could not resolve host: github.com');process.exit(128);}",
+    "console.log('pushed');",
+  ].join('');
+  const logs = [];
+  const delays = [];
+  const res = runWithRetry(process.execPath, ['-e', flakyScript, counterFile], {}, {
+    maxAttempts: 3,
+    sleep: (ms) => delays.push(ms),
+    log: (line) => logs.push(line),
+  });
+  assert.equal(res.stdout, 'pushed');
+  assert.equal(fs.readFileSync(counterFile, 'utf8'), '3');
+  assert.deepEqual(delays, [2000, 4000]);
+  assert.equal(logs.length, 2);
+
+  fs.writeFileSync(counterFile, '0');
+  const fatalScript = [
+    "const fs=require('node:fs');",
+    "const f=process.argv[1];",
+    "fs.writeFileSync(f,'1');",
+    "console.error('remote: Permission denied (publickey).\\nfatal: Authentication failed');",
+    "process.exit(128);",
+  ].join('');
+  assert.throws(() => runWithRetry(process.execPath, ['-e', fatalScript, counterFile], {}, {
+    maxAttempts: 3,
+    sleep: () => { throw new Error('must not sleep on fatal errors'); },
+    log: () => {},
+  }), /Authentication failed/);
+  assert.equal(fs.readFileSync(counterFile, 'utf8'), '1');
 });

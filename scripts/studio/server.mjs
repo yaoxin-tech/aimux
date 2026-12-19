@@ -478,6 +478,9 @@ export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.r
           sendJson(400, { ok: false, error: '不允许打开的目录' });
           return;
         }
+        if ((body.target === 'bundle' || body.target === 'logs') && !fs.existsSync(allowed[body.target])) {
+          try { fs.mkdirSync(allowed[body.target], { recursive: true }); } catch { /* openInExplorer reports if still missing */ }
+        }
         sendJson(200, openInExplorer(allowed[body.target]));
         return;
       }

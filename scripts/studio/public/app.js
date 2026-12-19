@@ -126,6 +126,8 @@
 
     var list = $('artifactList');
     list.textContent = '';
+    $('bundleDirText').textContent = data.paths.bundleDir;
+    $('bundleDirText').title = data.paths.bundleDir;
     if (!data.installers.length) {
       var empty = document.createElement('li');
       empty.className = 'muted';
@@ -218,7 +220,11 @@
 
     if (task.status !== lastStatus) {
       if (task.status === 'succeeded') {
-        showBanner('success', '任务完成：' + task.label + (task.longRunning ? '（窗口已关闭）' : ''));
+        var msg = '任务完成：' + task.label + (task.longRunning ? '（窗口已关闭）' : '');
+        if (!task.longRunning && task.action !== 'dev' && overview && overview.paths && overview.paths.bundleDir) {
+          msg += '。本地制品目录：' + overview.paths.bundleDir;
+        }
+        showBanner('success', msg);
         refreshOverview();
       } else if (task.status === 'failed') {
         showBanner('error', '任务失败（退出码 ' + task.exitCode + '），请查看下方日志定位原因。');
@@ -317,10 +323,10 @@
       var targetBranch = selectedBranch || (overview && overview.git.branch) || '';
       var body;
       if (selectedTag) {
-        body = '将推送已有标签 ' + selectedTag + ' 到 ' + repo + '（不会修改版本号或创建提交）。如果远程已存在该标签，会拒绝覆盖并提示前往 Actions 重跑。';
+        body = '将推送已有标签 ' + selectedTag + ' 到 ' + repo + '（不会修改版本号或创建提交）。如果远程已存在同名标签，将强制覆盖并重新触发云端构建。';
       } else if (currentSpec === 'keep') {
-        body = '将保持 package.json 版本不变（v' + current + '），直接创建并推送标签 desktop-v' + next +
-          ' 到 ' + repo + '。如果该标签已存在，脚本会拒绝并提示你先选择递增档位。推送后由 GitHub Actions 自动构建发布。';
+        body = '将保持 package.json 版本不变（v' + current + '），创建并推送标签 desktop-v' + next +
+          ' 到 ' + repo + '。如果本地或远程已存在同名标签，将自动覆盖为当前提交（版本号不变），并重新触发 GitHub Actions 构建。';
       } else {
         body = '将自动把 package.json 从 v' + current + ' 升至 v' + next +
           '、同步全部内置插件版本、创建 release 提交并推送标签 desktop-v' + next + ' 到 ' + repo +

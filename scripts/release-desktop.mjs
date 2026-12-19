@@ -109,10 +109,11 @@ export function printReleaseUsage() {
     '  递增时内置插件版本自动同步，随后提交版本变更、打 desktop-v* 标签并推送，',
     '  由 GitHub Actions 自动构建 MSI/EXE 与更新清单并发布 Release，无需本地编译 Rust。',
     '  --branch：指定用于发布的分支（与当前分支不同时，工作区干净会自动切换过去）。',
-    '  --tag   ：使用已有标签——云端模式下补推尚未推送的本地标签（远程已存在则拒绝覆盖）；',
+    '  --tag   ：使用已有标签——云端模式下推送本地标签（本地/远程同名标签已存在时强制覆盖）；',
     '            本地模式下检出该标签出包，完成后自动切回原分支。',
     '  --local ：在本地跑测试、构建安装包并生成 desktop-manifest.json，默认同样不改版本号。',
     '  --dry-run：仅做体检并打印执行计划，不修改文件、不执行 git 写操作。',
+    '  网络重试：git fetch / ls-remote / push 遇到连接超时、DNS 失败、TLS 中断等临时网络错误时自动重试（最多 3 次）。',
     '',
   ].join('\n'));
 }
@@ -140,6 +141,38 @@ function git(args, opts = {}) {
   return run('git', args, opts);
 }
 
+const FATAL_GIT_PATTERN = /authentication failed|permission denied|repository .* not found|error: 403|non-fast-forward|fetch first|\[rejected\]|couldn't find remote ref/i;
+const NETWORK_ERROR_PATTERN = /could not resolve host|failed to connect|connection (?:timed out|refused|reset)|network is unreachable|no such host|operation timed out|timed out|ssl(?:_connect)? error|tlsv?\d|schannel:|openssl|gnutls|early eof|unexpected disconnect|remote end hung up|connection closed|unable to access|could not read from remote repository/i;
+
+export function isRetryableNetworkError(text) {
+  const msg = String(text || '');
+  if (!msg || FATAL_GIT_PATTERN.test(msg)) return false;
+  return NETWORK_ERROR_PATTERN.test(msg);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function runWithRetry(cmd, args, opts = {}, retryOpts = {}) {
+  const maxAttempts = retryOpts.maxAttempts ?? 3;
+  const sleep = retryOpts.sleep ?? sleepSync;
+  const log = retryOpts.log ?? ((line) => process.stdout.write(line));
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return run(cmd, args, opts);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt >= maxAttempts || !isRetryableNetworkError(message)) throw err;
+      const delayMs = 2000 * attempt;
+      const reason = message.split(/\r?\n/).find((l) => NETWORK_ERROR_PATTERN.test(l)) || message.split(/\r?\n/)[0];
+      log(`  [重试] GitHub 连接异常（${reason.slice(0, 140)}），${delayMs / 1000} 秒后重试（第 ${attempt + 1}/${maxAttempts} 次）…\n`);
+      sleep(delayMs);
+    }
+  }
+  return { status: 1, stdout: '' };
+}
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
@@ -158,38 +191,47 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const opts = parseReleaseArgs(argv);
   if (printUsageIfNeeded(opts)) return 0;
 
-  const pkgPath = path.join(ROOT, 'package.json');
+  // Anchor all git/npm operations to the caller's repository root when invoked
+  // from inside a Git work tree; otherwise fall back to the script's project root.
+  const invocationDir = process.cwd();
+  const topLevel = run('git', ['rev-parse', '--show-toplevel'], { cwd: invocationDir, env, allowFail: true });
+  const workDir = topLevel.status === 0 && topLevel.stdout ? path.resolve(topLevel.stdout) : ROOT;
+  const gitIn = (args, o = {}) => git(args, { cwd: workDir, env, ...o });
+  const runIn = (cmd, args, o = {}) => run(cmd, args, { cwd: workDir, env, ...o });
+  const retryIn = (cmd, args, o = {}) => runWithRetry(cmd, args, { cwd: workDir, env, ...o });
+
+  const pkgPath = path.join(workDir, 'package.json');
   let pkg = readJson(pkgPath);
   let currentVersion = pkg.version;
 
   process.stdout.write(`\n==> aimux 桌面端发布体检（当前 v${currentVersion}）\n`);
 
-  const isGit = git(['rev-parse', '--is-inside-work-tree'], { env, allowFail: true }).status === 0;
+  const isGit = gitIn(['rev-parse', '--is-inside-work-tree'], { allowFail: true }).status === 0;
   if (!opts.local && !isGit) {
     throw new Error('当前目录不是 Git 仓库。请先 `git init` 并添加 GitHub 远程，或改用 `--local` 在本地构建安装包。');
   }
 
   // 1. Switch release branch when explicitly requested (requires a clean tree).
-  let branch = isGit ? git(['symbolic-ref', '--short', 'HEAD'], { env, allowFail: true }).stdout : '';
+  let branch = isGit ? gitIn(['symbolic-ref', '--short', 'HEAD'], { allowFail: true }).stdout : '';
   if (opts.branch && isGit && opts.branch !== branch) {
-    const dirtyNow = git(['status', '--porcelain'], { env }).stdout.split(/\r?\n/).filter(Boolean);
+    const dirtyNow = gitIn(['status', '--porcelain']).stdout.split(/\r?\n/).filter(Boolean);
     if (dirtyNow.length) {
       throw new Error(`切换发布分支 ${branch} → ${opts.branch} 前需要先提交或 stash 当前 ${dirtyNow.length} 项未提交改动。`);
     }
-    const hasLocal = git(['show-ref', '--verify', '--quiet', `refs/heads/${opts.branch}`], { env, allowFail: true }).status === 0;
-    const hasRemote = git(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${opts.branch}`], { env, allowFail: true }).status === 0;
+    const hasLocal = gitIn(['show-ref', '--verify', '--quiet', `refs/heads/${opts.branch}`], { allowFail: true }).status === 0;
+    const hasRemote = gitIn(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${opts.branch}`], { allowFail: true }).status === 0;
     if (!hasLocal && !hasRemote) throw new Error(`分支 ${opts.branch} 在本地和 origin 中均不存在。`);
     process.stdout.write(`  [ok] 切换发布分支：${branch || '(未出生分支)'} → ${opts.branch}\n`);
     if (!opts.dryRun) {
-      if (hasLocal) run('git', ['switch', opts.branch], { env });
-      else run('git', ['switch', '-c', opts.branch, '--track', `origin/${opts.branch}`], { env });
+      if (hasLocal) runIn('git', ['switch', opts.branch]);
+      else runIn('git', ['switch', '-c', opts.branch, '--track', `origin/${opts.branch}`]);
       pkg = readJson(pkgPath);
       currentVersion = pkg.version;
       branch = opts.branch;
     }
   }
 
-  const hasHead = isGit && git(['rev-parse', '--verify', '--quiet', 'HEAD'], { env, allowFail: true }).status === 0;
+  const hasHead = isGit && gitIn(['rev-parse', '--verify', '--quiet', 'HEAD'], { allowFail: true }).status === 0;
   if (!opts.local && !hasHead) {
     throw new Error([
       '当前 Git 仓库已初始化，但还没有任何提交（HEAD 不存在），无法直接打标签发布。',
@@ -208,37 +250,37 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     throw new Error(`标签 ${tag} 对应版本 v${targetVersion}，与当前分支 package.json 版本 v${currentVersion} 不一致。`);
   }
 
-  const remoteUrl = isGit ? git(['config', '--get', 'remote.origin.url'], { env, allowFail: true }).stdout : '';
+  const remoteUrl = isGit ? gitIn(['config', '--get', 'remote.origin.url'], { allowFail: true }).stdout : '';
   const remoteRepo = parseGithubRepo(remoteUrl);
   const pkgRepo = parseGithubRepo(pkg.repository);
 
+  const hasLocalTag = isGit && gitIn(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { allowFail: true }).status === 0;
+  let hasRemoteTag = false;
   if (!opts.local) {
     if (!remoteUrl) throw new Error('未配置 git 远程 `origin`。请先执行 `git remote add origin git@github.com:<owner>/<repo>.git`。');
     if (!remoteRepo) throw new Error(`远程 origin 不是 GitHub 地址（${remoteUrl}）。GitHub Releases 发布需要 github.com 远程。`);
     if (pkgRepo && pkgRepo.toLowerCase() !== remoteRepo.toLowerCase()) {
       throw new Error(`package.json 的 repository（${pkgRepo}）与 origin（${remoteRepo}）不一致，请先修正后再发布。`);
     }
-    const dirty = git(['status', '--porcelain'], { env }).stdout.split(/\r?\n/).filter(Boolean);
+    if (opts.tag && !hasLocalTag) {
+      throw new Error(`本地不存在标签 ${tag}，无法推送；请先用 git fetch --tags 拉取或去掉 --tag 新建发布。`);
+    }
+    const dirty = gitIn(['status', '--porcelain']).stdout.split(/\r?\n/).filter(Boolean);
     if (dirty.length && !opts.allowDirty) {
       throw new Error(`工作区有 ${dirty.length} 项未提交改动。请先提交或 stash（确认要一并发布时再加 --allow-dirty）：\n  ${dirty.slice(0, 8).join('\n  ')}`);
     }
     if (!opts.dryRun) {
-      if (branch) git(['fetch', 'origin', branch, '--quiet'], { env, allowFail: true });
-      const remoteTag = git(['ls-remote', '--tags', 'origin', tag], { env, allowFail: true }).stdout;
-      if (remoteTag) {
-        throw new Error(opts.tag
-          ? `远程已存在标签 ${tag}，无需重复推送。若上次云端构建失败，请到 GitHub Actions → desktop-build 点击 Re-run jobs 重新构建。`
-          : `远程已存在标签 ${tag}，请升版本后再发布。`);
-      }
-      if (opts.tag) {
-        const localTag = git(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { env, allowFail: true }).status === 0;
-        if (!localTag) throw new Error(`本地不存在标签 ${tag}，无法补推；请先用 git fetch --tags 拉取或去掉 --tag 新建发布。`);
-      } else {
-        const localTag = git(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { env, allowFail: true }).status === 0;
-        if (localTag) throw new Error(`本地已存在标签 ${tag}，请更换版本号或加 --tag ${tag} 补推该标签。`);
-      }
       if (branch) {
-        const behind = git(['rev-list', '--count', `HEAD..origin/${branch}`], { env, allowFail: true }).stdout;
+        try {
+          retryIn('git', ['fetch', 'origin', branch, '--quiet']);
+        } catch (err) {
+          // A brand-new branch may not exist on origin yet; that is fine for the first push.
+          if (!/couldn't find remote ref/i.test(err instanceof Error ? err.message : String(err))) throw err;
+        }
+      }
+      hasRemoteTag = Boolean(retryIn('git', ['ls-remote', '--tags', 'origin', tag]).stdout);
+      if (branch) {
+        const behind = gitIn(['rev-list', '--count', `HEAD..origin/${branch}`], { allowFail: true }).stdout;
         if (Number(behind) > 0) throw new Error(`本地 ${branch} 落后 origin/${branch} ${behind} 个提交，请先 git pull --rebase。`);
       }
     }
@@ -251,6 +293,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   process.stdout.write(`  [ok] 标签：${tag}${opts.tag ? '（使用已有标签）' : ''}\n`);
   process.stdout.write(`  [ok] 版本：${willBump ? `v${currentVersion} → v${targetVersion}（内置插件自动同步）` : `v${targetVersion}（保持当前版本不变）`}\n`);
+  if (!opts.local && (hasLocalTag || hasRemoteTag)) {
+    const where = [hasLocalTag && '本地', hasRemoteTag && '远程'].filter(Boolean).join('、');
+    process.stdout.write(`  [提示] 标签 ${tag} 已存在于${where}，发布时将覆盖为当前提交。\n`);
+  }
 
   if (!opts.local) {
     const step = opts.tag ? `推送已有标签 ${tag} → origin` : `${willBump ? `npm version ${opts.spec} --no-git-tag-version → 提交版本变更 → ` : ''}打标签 ${tag} → 推送 origin`;
@@ -285,7 +331,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
   // 3. Bump version only when explicitly requested (npm `version` lifecycle auto-syncs built-in plugins).
   if (willBump) {
-    run('npm', ['version', targetVersion, '--no-git-tag-version', '--allow-same-version=false'], { env });
+    runIn('npm', ['version', targetVersion, '--no-git-tag-version', '--allow-same-version=false']);
     process.stdout.write(`[ok] 版本已更新至 v${targetVersion}，内置插件版本已同步\n`);
   }
 
@@ -295,63 +341,72 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const buildEnv = toolchain.env;
     let previousRef = '';
     if (opts.tag) {
-      const atTag = git(['rev-parse', 'HEAD'], { env, allowFail: true }).stdout;
-      const tagCommit = git(['rev-list', '-n', '1', tag], { env, allowFail: true }).stdout;
+      const atTag = gitIn(['rev-parse', 'HEAD'], { allowFail: true }).stdout;
+      const tagCommit = gitIn(['rev-list', '-n', '1', tag], { allowFail: true }).stdout;
       if (atTag && atTag === tagCommit) {
         process.stdout.write(`  [ok] 当前已位于标签 ${tag} 对应提交\n`);
       } else {
-        const dirtyLocal = git(['status', '--porcelain'], { env }).stdout.split(/\r?\n/).filter(Boolean);
+        const dirtyLocal = gitIn(['status', '--porcelain']).stdout.split(/\r?\n/).filter(Boolean);
         if (dirtyLocal.length) throw new Error(`检出标签 ${tag} 前需要先提交或 stash 当前 ${dirtyLocal.length} 项未提交改动。`);
         previousRef = branch || atTag;
         if (!previousRef) throw new Error('无法确定当前分支或提交，不能安全检出标签。');
-        run('git', ['switch', '--detach', tag], { env });
+        runIn('git', ['switch', '--detach', tag]);
         process.stdout.write(`  [ok] 已检出标签 ${tag}（构建完成后自动切回 ${branch || previousRef}）\n`);
       }
     }
+    const localBundleDir = path.join(workDir, 'src-tauri', 'target', 'release', 'bundle');
     try {
-      if (!opts.skipTests) run('npm', ['test'], { env: buildEnv });
-      run('npm', ['run', 'build:desktop'], { env: buildEnv });
+      if (!opts.skipTests) runIn('npm', ['test'], { env: buildEnv });
+      runIn('npm', ['run', 'build:desktop'], { env: buildEnv });
       const manifestArgs = ['run', 'manifest:desktop'];
       if (opts.baseUrl) manifestArgs.push('--', '--base-url', opts.baseUrl);
       else if (remoteRepo) manifestArgs.push('--', '--base-url', `https://github.com/${remoteRepo}/releases/latest/download`);
       else if (!env.GITHUB_REPOSITORY) {
         throw new Error('本地构建缺少公网下载地址，请传 `--base-url https://…`，或配置 GitHub origin / package.json repository。');
       }
-      run('npm', manifestArgs, { env: buildEnv });
+      runIn('npm', manifestArgs, { env: buildEnv });
     } finally {
       if (previousRef) {
-        run('git', ['switch', previousRef], { env });
+        runIn('git', ['switch', previousRef]);
         process.stdout.write(`[ok] 已切回分支 ${previousRef}\n`);
       }
     }
-    const installers = collectInstallers();
+    const installers = collectInstallers(localBundleDir);
     process.stdout.write(`\n[ok] 本地发布包已就绪（v${targetVersion}）：\n`);
     for (const item of installers) process.stdout.write(`  ${item.path} (${(item.sizeBytes / 1024 / 1024).toFixed(1)} MB)\n`);
-    process.stdout.write(`  ${path.join(ROOT, 'src-tauri', 'target', 'release', 'bundle', 'desktop-manifest.json')}\n`);
+    process.stdout.write(`  ${path.join(localBundleDir, 'desktop-manifest.json')}\n`);
+    process.stdout.write(`  本地制品目录：${localBundleDir}\n`);
     return 0;
   }
 
-  // 4. Existing tag push (retry a previously unpushed tag without creating commits) OR new release tag.
+  // 4. Existing tag push OR new release tag. Overwrite local/remote tag when it already exists.
+  const bundleDir = path.join(workDir, 'src-tauri', 'target', 'release', 'bundle');
   if (opts.tag) {
-    run('git', ['push', 'origin', tag], { env });
+    retryIn('git', hasRemoteTag ? ['push', '--force', 'origin', tag] : ['push', 'origin', tag]);
   } else {
-    run('git', ['add', 'package.json', 'plugins'], { env });
-    const hasStaged = git(['diff', '--cached', '--quiet'], { env, allowFail: true }).status !== 0;
+    runIn('git', ['add', 'package.json', 'plugins']);
+    const hasStaged = gitIn(['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0;
     if (hasStaged) {
-      run('git', ['commit', '-m', `chore(release): desktop v${targetVersion}`], { env });
+      runIn('git', ['commit', '-m', `chore(release): desktop v${targetVersion}`]);
     }
-    run('git', ['tag', '-a', tag, '-m', `aimux desktop v${targetVersion}`], { env });
+    if (gitIn(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { allowFail: true }).status === 0) {
+      runIn('git', ['tag', '-d', tag]);
+      process.stdout.write(`[ok] 已移除本地旧标签 ${tag}，重新指向当前提交\n`);
+    }
+    runIn('git', ['tag', '-a', tag, '-m', `aimux desktop v${targetVersion}`]);
     try {
-      if (branch) run('git', ['push', 'origin', `HEAD:${branch}`], { env });
-      run('git', ['push', 'origin', tag], { env });
+      if (branch) retryIn('git', ['push', 'origin', `HEAD:${branch}`]);
+      retryIn('git', hasRemoteTag ? ['push', '--force', 'origin', tag] : ['push', 'origin', tag]);
     } catch (err) {
-      throw new Error(`${err.message}\n提示：本地提交与标签 ${tag} 已生成，修复网络/权限后可手动执行：git push origin ${branch} && git push origin ${tag}`);
+      const pushTagCmd = hasRemoteTag ? `git push --force origin ${tag}` : `git push origin ${tag}`;
+      throw new Error(`${err.message}\n提示：本地提交与标签 ${tag} 已生成，修复网络/权限后可手动执行：git push origin ${branch} && ${pushTagCmd}`);
     }
   }
 
-  process.stdout.write(`\n[ok] 已推送 ${tag}，GitHub Actions 正在构建发布 v${targetVersion}：\n`);
-  process.stdout.write(`     https://github.com/${remoteRepo}/actions\n`);
-  process.stdout.write(`     发布完成后下载页：https://github.com/${remoteRepo}/releases/latest\n`);
+  process.stdout.write(`\n[ok] 已推送 ${tag}${hasRemoteTag ? '（已覆盖远程同名标签）' : ''}，GitHub Actions 正在构建发布 v${targetVersion}：\n`);
+  process.stdout.write(`     构建进度：https://github.com/${remoteRepo}/actions\n`);
+  process.stdout.write(`     云端制品（MSI / EXE / 更新清单）：https://github.com/${remoteRepo}/releases/latest\n`);
+  process.stdout.write(`     本地制品目录：${bundleDir}\n`);
   return 0;
 }
 
