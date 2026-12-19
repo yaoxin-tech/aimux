@@ -10,9 +10,12 @@ import { logEvent, normalizeRetentionDays } from '../log.js';
 test('buildOverviewInsights aggregates real 7-day tokens, gate decisions and hook P95 latency', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-insights-test-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const now = new Date('2026-12-18T12:00:00+08:00');
-  const todayTs = new Date('2026-12-18T09:00:00+08:00').toISOString();
-  const oldTs = new Date('2026-12-01T09:00:00+08:00').toISOString();
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  const todayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString();
+  const oldDate = new Date(now);
+  oldDate.setDate(oldDate.getDate() - 17);
+  const oldTs = oldDate.toISOString();
 
   const records = [
     { ts: todayTs, plugin: 'token-saver', savedTokens: 1200 },

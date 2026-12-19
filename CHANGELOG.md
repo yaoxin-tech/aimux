@@ -3,14 +3,14 @@
 aimux 的版本变更记录。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.1.0] - 2026-12-19
 
 ### 新增
 
 - **更新推送机制（P0）**：官方插件市场默认源（首跑自动种入、可移除且不会复活，`updates.officialRepo` 可覆盖为内网镜像）；dashboard 每 6h 自动刷新仓库索引（「可升级」徽标变实时）；客户端自更新检查支持可配 registry（`updates.registryUrl`，公共 npm / 内网私有镜像双通道）与 dist-tag 通道（`updates.channel`：latest / beta）；首页更新提示给出与通道一致的更新命令
 - **自更新命令（P1）**：`aimux update`——npm 全局安装形态一键更新客户端本体（自动识别安装方式，源码目录运行提示 git pull）；面板「现在更新」按钮等效
 - **更新说明**：公共源有新版本时，首页提示内联展示 CHANGELOG 要点（经 unpkg 抓取；私有 registry 无统一文件服务约定，自动跳过）
-- **兼容性契约（P1）**：plugin.json 新增 `engines.aimux`（如 `">=0.6.0"`），安装/升级时校验，不满足则拒绝并提示先升级客户端；仓库索引条目支持 `minClient` 字段——客户端够不上的版本在市场中标记「需 aimux≥X」而非可装
+- **兼容性契约（P1）**：plugin.json 新增 `engines.aimux`（如 `">=0.1.0"`），安装/升级时校验，不满足则拒绝并提示先升级客户端；仓库索引条目支持 `minClient` 字段——客户端够不上的版本在市场中标记「需 aimux≥X」而非可装
 - **升级提示**：插件升级涉及 hook 效果重放时，提示「进行中的宿主会话需重启（或新开会话）后才会加载新版 hook」
 - **Flow Runner 多流程**：同一项目/宿主可同时开多条流程——完全独立、互不干扰（各自步骤/历史/验证门/报告隔离）；`--run <id>` 指定目标，多条时写操作拒绝并列出候选；提及触发的流程自动绑定触发会话（其它会话默认不注入，一条可见流程都没有时兜底看到全部）
 - **Flow Runner 事件面板**：最近事件按流程分组（运行 id + 项目），点击组头展开明细，最新一组默认展开；旧版无运行标记的事件归入「旧事件」桶
@@ -91,6 +91,6 @@ aimux 的版本变更记录。格式基于 [Keep a Changelog](https://keepachang
 - **shim 不再自动写用户 PATH（设计红线变更）**：此前装/升级/启用含 shim 效果（L3 包装器）的插件会自动把 shim 目录注册进用户 PATH——机器上所有新终端的 npm/git 等命令被静默拦截，真二进制一旦变动即整批报错（用户实测踩坑）。现安装/升级/卸载/启用**一律不碰用户环境**：shim 脚本惰性写入 `~/.aimux/shims`，用户在某个终端想启用输出压缩时执行 `aimux shims env` 给出的命令（仅当前会话生效）；`aimux shims status` 看状态、`aimux shims off` 清理历史版本遗留的全局注册；shim 脚本同时改为运行时按 PATH 解析 `node`（不再嵌安装期绝对路径，免 nvm 切换后批量失效）
 - **Z Code 技能装上却调不到（三处根因修复）**：① 库技能原先塞进共享插件 `$AIMUX_HOME/zcode/aimux-plugin/skills/`，现改为直装 Z Code 原生用户技能目录 `~/.zcode/skills/<name>/`（默认扫描、无需注册、优先级高于插件，且不再要求先装任一 Z Code 插件）；② Z Code 按 frontmatter `name` 索引技能（而非目录名），此前原样复制导致 `name: 动态内容生成` 这类中文名无法被 `$dynamic-content-generation` / `Skill("dynamic-content-generation")` 命中、且被 Claude Code 拒收——现部署/上传创建/保存/本地导入时统一把 `name:` 对齐调用 id（中文显示名保留在正文 `# 标题`，面板标题自动回退取 H1），上传创建时若 frontmatter `name` 非合法 id 则回退用表单名称；③ 修复共享插件 `materialize()` 在任何 Z Code 插件安装/升级/刷新时把库技能当「残留」误删的问题——现改为把旧版共享插件里的库技能自动迁移到 `~/.zcode/skills/`（不覆盖已有原生同名技能、不碰插件随带技能与未知目录），并去掉新鲜度检查里的误报「残留」；项目技能 `.zcode/skills` 同步标记为已验证并做同样的 `name` 归一化；外部技能扫描补扫 `~/.zcode/skills`
 
-## [0.6.0] 及更早
+## 历史说明
 
-早期版本未维护变更记录——0.6.0 起的能力见 package.json 描述与 README。
+首个公开发布版本为 **v0.1.0**；此前开发迭代的完整能力见上方 v0.1.0 变更清单、`package.json` 描述与 `README.md`。

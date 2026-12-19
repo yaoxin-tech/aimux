@@ -1,9 +1,9 @@
 {
   "id": "model-switch",
   "name": "Model Switch Bridge",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "模型切换状态传递：切换前决策级压缩（保留任务/结论/待办，折叠旧工具输出），切换后注入工作状态卡片；宿主绕过切换时插入上下文提醒。Claude Code 走 hooks 全自动，Z Code / Cursor 可选全自动（SessionStart 注入卡片 + 模型变更提醒），Kimi 由技能引导；触发即记录（含失败）。不绑定任何模型的 tokenizer。",
   "entry": "./main.js",

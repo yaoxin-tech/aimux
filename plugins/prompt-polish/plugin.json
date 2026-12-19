@@ -1,9 +1,9 @@
 {
   "id": "prompt-polish",
   "name": "Prompt Polish 提示词澄清",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "澄清式提示词润色：不改写原文，发送前注入一条简短提醒——先复述理解（目标/约束/验收标准），歧义时先反问（≤3 个）再动手，意图明确则自动忽略。零 LLM 调用、零延迟、零额外成本；空提示/绕过前缀/过短/已结构化自动跳过，跳过原因全记录。Claude Code 走 UserPromptSubmit hook 逐条注入；Z Code 可选全自动（共享插件合并 hook）；Cursor 的提示词 hook 只能拦截不能注入（已在二进制核实），改由 SessionStart 注入会话级澄清约定 + 技能强化；Kimi 走技能引导。",
   "entry": "./main.js",

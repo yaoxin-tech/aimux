@@ -1,9 +1,9 @@
 {
   "id": "session-log",
   "name": "会话记录",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "统一记录本机各终端 AI 编码会话（Claude Code / Cursor…）：开始、结束、时长、项目归属——同一项目在多个终端开发也能一页总览",
   "entry": "main.js",

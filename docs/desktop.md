@@ -112,7 +112,7 @@ git remote add origin git@github.com:<owner>/<repo>.git
 # 保持当前 package.json 版本不变，交互确认后打标签并推送
 release-desktop.cmd
 
-# 显式选择递增档位：补丁 +1（如 0.6.0 → 0.6.1）/ 次版本 +1 / 主版本 +1
+# 显式选择递增档位：补丁 +1（如 0.1.0 → 0.1.1）/ 次版本 +1 / 主版本 +1
 release-desktop.cmd patch
 release-desktop.cmd minor
 

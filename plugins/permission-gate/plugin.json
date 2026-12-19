@@ -1,9 +1,9 @@
 {
   "id": "permission-gate",
   "name": "Permission Gate 权限门禁",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "统一权限门禁（plan-gate 思想）：按规则自动放行/拒绝敏感操作或转人工——按工具 kind（read/edit/delete/execute…）与命令/路径模式匹配，另有 Plan 模式（拒绝一切写入与执行，逼 agent 先出计划再动手）。点位：ACP 桥中间件（跨所有经桥 agent 统一生效）；zcode / claude-code / cursor / atlasbuddy 的 PreToolUse hook（permissionDecision 输出，claude-code 原生、其余待验证）。决策（含转人工）全量记录。",
   "entry": "./main.js",

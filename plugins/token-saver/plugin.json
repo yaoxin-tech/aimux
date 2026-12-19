@@ -1,9 +1,9 @@
 {
   "id": "token-saver",
   "name": "Token Saver",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "内容感知的工具输出压缩：JSON 去 null、日志折叠、测试只留失败、diff 留变更块、超长头尾截断；rg/grep 搜索结果识别为 search 类型、原样透传不删减。hooks / 输出过滤 / 包装器 / HTTP 代理四种接入；包装器带捕获上限（默认 32MB，超出留尾部）与递归保护，透传也留记录，原文可回查。Z Code / Cursor 可选全自动模式（hook 自动改道重命令）。",
   "entry": "./main.js",

@@ -1,9 +1,9 @@
 {
   "id": "memory-sync",
   "name": "记忆同步",
-  "version": "0.6.0",
+  "version": "0.1.0",
   "engines": {
-    "aimux": ">=0.6.0"
+    "aimux": ">=0.1.0"
   },
   "description": "项目记忆统一体：<项目>/.aimux/memory.md 为唯一事实源，渲染进各端每会话必加载的文件（CLAUDE.md / AGENTS.md / .cursor/rules / GEMINI.md），转向指令引导 Agent 只写事实源；面板可直接编辑并一键同步、回收私有记忆；Claude Code 会话结束自动回收、会话开始提醒漂移",
   "entry": "main.js",
