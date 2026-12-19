@@ -332,7 +332,7 @@ async function updatePlugin(item: RepoPluginItem) {
         <div class="plugin-main">
           <div class="plugin-title">
             <strong>{{ item.name }}</strong>
-            <span class="mono">v{{ item.version }}</span>
+            <span v-if="!item.bundled || item.state === 'update'" class="mono">v{{ item.version }}</span>
             <AppBadge variant="outline" :tone="item.official ? 'info' : 'neutral'">{{ item.official ? '官方' : '社区' }}</AppBadge>
             <AppBadge v-if="item.state === 'update'" variant="outline" tone="warning">本地 v{{ item.localVersion }} 可更新</AppBadge>
             <AppBadge v-else-if="item.bundled" variant="outline" tone="info">随客户端内置</AppBadge>

@@ -378,7 +378,7 @@ onMounted(load);
     <section v-if="visiblePlugins.length" class="installed-list">
       <article v-for="plugin in visiblePlugins" :key="plugin.id" class="card plugin-card">
         <header>
-          <div><h2>{{ plugin.name }}</h2><span class="mono">{{ plugin.id }} · {{ plugin.source === 'builtin' ? '内置版本（随客户端）' : '当前目录版本' }} v{{ plugin.version }}</span></div>
+          <div><h2>{{ plugin.name }}</h2><span class="mono">{{ plugin.source === 'builtin' ? `${plugin.id} · 内置插件（随客户端升级）` : `${plugin.id} · 当前目录版本 v${plugin.version}` }}</span></div>
           <div class="card-head-right">
             <AppBadge :tone="plugin.state === 'repair' ? 'warning' : 'neutral'" variant="outline">{{ plugin.records.length }} 条记录</AppBadge>
             <RouterLink v-if="plugin.hasPage" custom :to="`/plugin/${plugin.id}`" v-slot="{ navigate }">
@@ -455,9 +455,11 @@ onMounted(load);
     tone="warning"
     confirm-label="确认覆盖并应用"
     :busy="Boolean(busy)"
-    :description="upgradeTarget ? `将用当前本地 v${upgradeTarget.plugin.version} 覆盖 ${hostLabel(upgradeTarget.record.host)}（${upgradeTarget.record.scope === 'project' ? '项目级' : '用户级'}）的宿主配置（当前安装版本 v${upgradeTarget.record.version || '?'}）。写入前自动备份，不修改系统 PATH。` : ''"
+    :description="upgradeTarget ? (upgradeTarget.plugin.source === 'builtin'
+      ? `将按当前客户端内置版本重放 ${hostLabel(upgradeTarget.record.host)}（${upgradeTarget.record.scope === 'project' ? '项目级' : '用户级'}）的宿主配置（当前记录版本 v${upgradeTarget.record.version || '?'}）。写入前自动备份，不修改系统 PATH。`
+      : `将用当前本地 v${upgradeTarget.plugin.version} 覆盖 ${hostLabel(upgradeTarget.record.host)}（${upgradeTarget.record.scope === 'project' ? '项目级' : '用户级'}）的宿主配置（当前安装版本 v${upgradeTarget.record.version || '?'}）。写入前自动备份，不修改系统 PATH。`) : ''"
     :items="upgradeTarget ? [
-      { label: `${upgradeTarget.plugin.name} → ${hostLabel(upgradeTarget.record.host)}`, detail: `本地 v${upgradeTarget.plugin.version} · 保留当前安装选项与范围` },
+      { label: `${upgradeTarget.plugin.name} → ${hostLabel(upgradeTarget.record.host)}`, detail: `${upgradeTarget.plugin.source === 'builtin' ? '随客户端内置' : `本地 v${upgradeTarget.plugin.version}`} · 保留当前安装选项与范围` },
     ] : []"
     @update:model-value="!$event && (upgradeTarget = null)"
     @confirm="confirmUpgrade"

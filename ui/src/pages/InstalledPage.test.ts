@@ -71,7 +71,8 @@ describe('InstalledPage', () => {
     const { wrapper, router } = await mountPage();
 
     expect(wrapper.text()).not.toContain('打开数据页 →');
-    expect(wrapper.text()).toContain('内置版本（随客户端） v0.6.0');
+    expect(wrapper.text()).toContain('flow-runner · 内置插件（随客户端升级）');
+    expect(wrapper.text()).not.toContain('内置版本（随客户端）');
     expect(wrapper.text()).toContain('配置待同步');
     expect(wrapper.text()).toContain('同步配置');
     expect(wrapper.text()).toContain('可升级');
@@ -122,7 +123,7 @@ describe('InstalledPage', () => {
     });
     expect(dashboardApi.pluginAction).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('同步内置插件配置');
-    expect(wrapper.text()).toContain('将用当前本地 v0.6.0 覆盖');
+    expect(wrapper.text()).toContain('将按当前客户端内置版本重放 Z Code');
     expect(wrapper.find('.diff-preview').text()).toContain('host.json');
 
     await wrapper.findAll('button').find((b) => b.text() === '确认覆盖并应用')?.trigger('click');

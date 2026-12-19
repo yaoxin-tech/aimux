@@ -316,7 +316,7 @@ function onBodyEnter(event: KeyboardEvent) {
               <span class="pick-copy">
                 <span class="pick-title">
                   <strong>{{ plugin.name }}</strong>
-                  <code class="mono">v{{ plugin.version }}</code>
+                  <code v-if="plugin.source !== 'builtin'" class="mono">v{{ plugin.version }}</code>
                 </span>
                 <small>{{ plugin.description || plugin.id }}</small>
               </span>

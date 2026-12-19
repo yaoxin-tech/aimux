@@ -127,7 +127,7 @@ const items = computed<CommandItem[]>(() => {
       ...base,
       id: `plugin:open:${plugin.id}`,
       label: plugin.name,
-      hint: `${plugin.id} · v${plugin.version} · 查看详情`,
+      hint: plugin.source === 'builtin' ? `${plugin.id} · 内置插件 · 查看详情` : `${plugin.id} · v${plugin.version} · 查看详情`,
       badge: plugin.state === 'available' ? '未安装' : plugin.state === 'repair' ? '需修复' : '已安装',
       actions: [
         ...(plugin.state === 'available'

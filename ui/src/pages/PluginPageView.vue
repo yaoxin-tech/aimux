@@ -136,7 +136,7 @@ onBeforeUnmount(clearFrameTimer);
   <template v-else-if="plugin">
     <div class="plugin-bar card">
       <AppBadge tone="info">{{ plugin.id }}</AppBadge>
-      <AppBadge tone="neutral">v{{ plugin.version }}</AppBadge>
+      <AppBadge v-if="plugin.source !== 'builtin'" tone="neutral">v{{ plugin.version }}</AppBadge>
       <PluginStatusBadge :state="plugin.state" />
       <span v-for="record in plugin.records" :key="`${record.host}-${record.scope}`" class="host-chip">
         {{ hostLabel(record.host) }} · {{ record.scope === 'project' ? '项目级' : '用户级' }}{{ record.enabled ? '' : '（已禁用）' }}

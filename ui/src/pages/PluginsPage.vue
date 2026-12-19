@@ -327,7 +327,7 @@ onMounted(async () => {
           <button type="button" class="plugin-summary" :aria-expanded="expandedId === plugin.id" @click="toggleDetails(plugin.id)">
             <div class="plugin-title">
               <strong>{{ plugin.name }}</strong>
-              <span class="mono">v{{ plugin.version }}</span>
+              <span v-if="plugin.source !== 'builtin'" class="mono">v{{ plugin.version }}</span>
               <AppBadge variant="outline" :tone="plugin.source === 'builtin' ? 'neutral' : 'info'">{{ plugin.source === 'builtin' ? '内置' : '用户插件' }}</AppBadge>
               <PluginStatusBadge :state="plugin.state" />
               <AppBadge v-if="catalog?.archives[plugin.id]" variant="outline" tone="warning">可回滚 v{{ catalog.archives[plugin.id] }}</AppBadge>
@@ -350,7 +350,7 @@ onMounted(async () => {
             <dl class="detail-grid">
               <div>
                 <dt>版本</dt>
-                <dd>v{{ plugin.version }}<span v-if="catalog?.archives[plugin.id]" class="muted-text">（可回滚至 v{{ catalog.archives[plugin.id] }}）</span></dd>
+                <dd>{{ plugin.source === 'builtin' ? '随客户端统一版本' : `v${plugin.version}` }}<span v-if="catalog?.archives[plugin.id]" class="muted-text">（可回滚至 v{{ catalog.archives[plugin.id] }}）</span></dd>
               </div>
               <div>
                 <dt>来源</dt>
