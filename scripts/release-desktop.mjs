@@ -127,7 +127,9 @@ function run(cmd, args, { cwd = ROOT, env = process.env, allowFail = false, dryR
   // node) must run with shell:false so arguments containing spaces/parentheses
   // (e.g. `git commit -m "chore(release): ..."`) are quoted safely by libuv.
   const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'npx' || /\.(cmd|bat)$/i.test(cmd));
-  const result = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', shell: needsShell });
+  // Never let git fall back to reading credentials from /dev/tty in non-interactive runs.
+  const childEnv = { GIT_TERMINAL_PROMPT: '0', ...env };
+  const result = spawnSync(cmd, args, { cwd, env: childEnv, encoding: 'utf8', shell: needsShell });
   const stdout = String(result.stdout || '').trim();
   if (result.error) throw result.error;
   if (!allowFail && result.status !== 0) {
@@ -185,6 +187,25 @@ function printUsageIfNeeded(opts) {
   if (!opts.help) return false;
   printReleaseUsage();
   return true;
+}
+
+function formatGitAuthHint(message) {
+  const text = String(message || '');
+  if (/credential[\w.-]*' is not a git command/i.test(text)) {
+    return [
+      'Git 凭据助手（credential.helper）指向了当前 Git 安装中不存在的程序。',
+      '可在当前仓库执行以下命令改用 Git 自带的 Git Credential Manager（不影响全局配置）：',
+      '  git config --local credential.helper "" && git config --local --add credential.helper manager',
+      '然后重新发布；首次推送会弹出 GitHub 登录授权窗口，授权后凭据会安全保存在系统中。',
+    ].join('\n');
+  }
+  if (/could not read Username|Authentication failed|Permission denied|invalid username or password|terminal prompts disabled/i.test(text)) {
+    return [
+      'GitHub HTTPS 身份验证未通过。请确认已安装 Git Credential Manager（或配置 SSH 密钥 / Personal Access Token），',
+      '并在弹出的浏览器窗口中完成 GitHub 授权后重试。',
+    ].join('\n');
+  }
+  return '';
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
@@ -398,8 +419,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (branch) retryIn('git', ['push', 'origin', `HEAD:${branch}`]);
       retryIn('git', hasRemoteTag ? ['push', '--force', 'origin', tag] : ['push', 'origin', tag]);
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
       const pushTagCmd = hasRemoteTag ? `git push --force origin ${tag}` : `git push origin ${tag}`;
-      throw new Error(`${err.message}\n提示：本地提交与标签 ${tag} 已生成，修复网络/权限后可手动执行：git push origin ${branch} && ${pushTagCmd}`);
+      const authHint = formatGitAuthHint(raw);
+      throw new Error(`${raw}\n提示：本地提交与标签 ${tag} 已生成，修复后重新运行发布即可（或手动执行：git push origin ${branch} && ${pushTagCmd}）。${authHint ? `\n${authHint}` : ''}`);
     }
   }
 
@@ -414,7 +437,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   main().then((code) => {
     process.exitCode = code;
   }).catch((err) => {
-    process.stderr.write(`\n[发布中止] ${err instanceof Error ? err.message : String(err)}\n`);
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`\n[发布中止] ${message}\n`);
+    const authHint = formatGitAuthHint(message);
+    if (authHint && !message.includes('Git 凭据助手')) process.stderr.write(`${authHint}\n`);
     process.exitCode = 1;
   });
 }
