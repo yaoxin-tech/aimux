@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote, fetchCloudBuildStatus } from './studio/server.mjs';
+import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote, fetchCloudBuildStatus, fetchCloudBuildLogs, resolveGithubToken, summarizeCloudLogs } from './studio/server.mjs';
 
 test('normalizeGithubRemote accepts owner/repo, HTTPS, SSH and github: forms while rejecting junk', () => {
   assert.deepEqual(normalizeGithubRemote('acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
@@ -123,8 +124,16 @@ test('studio HTTP server enforces host/token/CSP, single-task lock, incremental 
   const auth = { 'x-aimux-studio-token': 'secret-test-token' };
 
   await t.test('rejects non-loopback Host header and missing token', async () => {
-    const badHost = await fetch(`${base}/api/overview`, { headers: { ...auth, host: 'evil.example.com' } });
-    assert.equal(badHost.status, 403);
+    // Node 20+ 的全局 fetch 会忽略手动指定的 Host 头，改用 http.request 确保伪造 Host 原样发出
+    const badHostStatus = await new Promise((resolve, reject) => {
+      const req = http.request(`${base}/api/overview`, { headers: { ...auth, host: 'evil.example.com' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(badHostStatus, 403);
     const noToken = await fetch(`${base}/api/overview`);
     assert.equal(noToken.status, 403);
     const badToken = await fetch(`${base}/api/run`, { method: 'POST', headers: { 'x-aimux-studio-token': 'wrong' } });
@@ -274,4 +283,88 @@ test('fetchCloudBuildStatus maps GitHub Actions runs to running/success/failed a
 
   const badRepo = await fetchCloudBuildStatus('../evil', { fetchFn: mockFetch([]) });
   assert.equal(badRepo.ok, false);
+});
+
+test('resolveGithubToken reads env first, falls back to git credential fill without leaking errors', () => {
+  assert.equal(resolveGithubToken({ env: { GITHUB_TOKEN: ' env-token ' }, spawnFn: () => { throw new Error('should not spawn'); } }), 'env-token');
+  assert.equal(resolveGithubToken({ env: { GH_TOKEN: 'gh-token' }, spawnFn: () => { throw new Error('should not spawn'); } }), 'gh-token');
+  let calledWith = null;
+  const token = resolveGithubToken({
+    env: {},
+    spawnFn: (cmd, args, opts) => {
+      calledWith = { cmd, args, opts };
+      return { status: 0, stdout: 'protocol=https\nhost=github.com\nusername=octocat\npassword=secret-pat\n' };
+    },
+  });
+  assert.equal(token, 'secret-pat');
+  assert.equal(calledWith.cmd, 'git');
+  assert.deepEqual(calledWith.args, ['credential', 'fill']);
+  assert.equal(calledWith.opts.env.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(resolveGithubToken({ env: {}, spawnFn: () => ({ status: 1, stdout: '' }) }), '');
+  assert.equal(resolveGithubToken({ env: {}, spawnFn: () => { throw new Error('ENOENT'); } }), '');
+});
+
+test('summarizeCloudLogs strips timestamps and extracts failure context with bounded length', () => {
+  const short = summarizeCloudLogs('2026-12-20T10:00:00.0000000Z ok 1 - fine\n2026-12-20T10:00:01.0000000Z ##[error]boom\n');
+  assert.equal(short.truncated, false);
+  assert.equal(short.text, 'ok 1 - fine\n##[error]boom');
+
+  const filler = Array.from({ length: 300 }, (_, i) => `2026-12-20T10:00:02.${String(i).padStart(6, '0')}Z noise line ${i}`);
+  const noisy = [...filler.slice(0, 120), '    not ok 2 - broken assertion', '      200 !== 403', ...filler.slice(120), '# fail 1', '##[error]Process completed with exit code 1.'];
+  const summary = summarizeCloudLogs(noisy.join('\n'), { maxChars: 4000 });
+  assert.equal(summary.truncated, true);
+  assert.ok(summary.text.length <= 4000);
+  assert.match(summary.text, /not ok 2 - broken assertion/);
+  assert.match(summary.text, /200 !== 403/);
+  assert.match(summary.text, /# fail 1/);
+  assert.doesNotMatch(summary.text, /noise line 60\n/);
+});
+
+test('fetchCloudBuildLogs returns failed job logs with auth and degrades gracefully without credentials', async () => {
+  const runsPayload = { workflow_runs: [{ id: 99, status: 'completed', conclusion: 'failure', head_branch: 'desktop-v0.1.0', html_url: 'https://github.com/acme/aimux/actions/runs/99' }] };
+  const jobsPayload = {
+    jobs: [
+      { id: 7, name: 'windows-installer', conclusion: 'failure', steps: [{ name: 'Checkout', conclusion: 'success' }, { name: 'Run tests', conclusion: 'failure' }] },
+    ],
+  };
+  const seenAuth = [];
+  const authedFetch = async (url, opts) => {
+    seenAuth.push(opts.headers.authorization || '');
+    if (url.includes('/runs?per_page=1')) return { ok: true, json: async () => runsPayload };
+    if (url.includes('/runs/99/jobs')) return { ok: true, json: async () => jobsPayload };
+    if (url.includes('/jobs/7/logs')) return { ok: true, text: async () => '2026-12-20T10:00:00.0000000Z not ok 1 - host check\n' };
+    throw new Error('unexpected url ' + url);
+  };
+  const result = await fetchCloudBuildLogs('acme/aimux', { token: 'mock-token', fetchFn: authedFetch });
+  assert.equal(result.state, 'failed');
+  assert.equal(result.jobName, 'windows-installer');
+  assert.deepEqual(result.failedSteps, ['Run tests']);
+  assert.equal(result.needsAuth, false);
+  assert.equal(result.logs, 'not ok 1 - host check');
+  assert.deepEqual(seenAuth, ['', 'Bearer mock-token', 'Bearer mock-token']);
+
+  const anonFetch = async (url, opts) => {
+    assert.equal(opts.headers.authorization, undefined);
+    if (url.includes('/runs?per_page=1')) return { ok: true, json: async () => runsPayload };
+    if (url.includes('/runs/99/jobs')) return { ok: true, json: async () => jobsPayload };
+    throw new Error('should not fetch logs without token');
+  };
+  const noCred = await fetchCloudBuildLogs('acme/aimux', { token: '', fetchFn: anonFetch });
+  assert.equal(noCred.needsAuth, true);
+  assert.equal(noCred.logs, '');
+  assert.deepEqual(noCred.failedSteps, ['Run tests']);
+
+  const forbiddenFetch = async (url) => {
+    if (url.includes('/runs?per_page=1')) return { ok: true, json: async () => runsPayload };
+    if (url.includes('/runs/99/jobs')) return { ok: true, json: async () => jobsPayload };
+    return { ok: false, status: 403 };
+  };
+  const forbidden = await fetchCloudBuildLogs('acme/aimux', { token: 'expired', fetchFn: forbiddenFetch });
+  assert.equal(forbidden.needsAuth, true);
+  assert.match(forbidden.message, /403/);
+
+  const runningFetch = async () => ({ ok: true, json: async () => ({ workflow_runs: [{ id: 100, status: 'in_progress', head_branch: 'desktop-v0.1.0' }] }) });
+  const running = await fetchCloudBuildLogs('acme/aimux', { token: 'mock-token', fetchFn: runningFetch });
+  assert.equal(running.state, 'running');
+  assert.equal(running.logs, '');
 });

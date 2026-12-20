@@ -81,14 +81,145 @@ export async function fetchCloudBuildStatus(repo, { fetchFn = fetch, timeoutMs =
     const runUrl = run.html_url || actionsUrl;
     const tag = Array.isArray(run.head_branch) ? run.head_branch[0] : (run.head_branch || '');
     if (run.status !== 'completed') {
-      return { ok: true, state: 'running', runUrl, tag, message: `GitHub Actions 正在构建 ${tag || ''}…`.trim() };
+      return { ok: true, state: 'running', runId: run.id, runUrl, tag, message: `GitHub Actions 正在构建 ${tag || ''}…`.trim() };
     }
     if (run.conclusion === 'success') {
-      return { ok: true, state: 'success', runUrl, tag, message: `${tag || '桌面端'} 云端构建成功，已发布到 GitHub Releases` };
+      return { ok: true, state: 'success', runId: run.id, runUrl, tag, message: `${tag || '桌面端'} 云端构建成功，已发布到 GitHub Releases` };
     }
-    return { ok: true, state: 'failed', runUrl, tag, conclusion: run.conclusion, message: `云端构建未成功（${run.conclusion || run.status}），请查看 Actions 日志` };
+    return { ok: true, state: 'failed', runId: run.id, runUrl, tag, conclusion: run.conclusion, message: `云端构建未成功（${run.conclusion || run.status}），请查看 Actions 日志` };
   } catch (err) {
     return { ok: false, state: 'unknown', actionsUrl, message: `暂时无法连接 GitHub API 查询构建状态（${err instanceof Error ? err.message : String(err)}），请打开 Actions 页面查看` };
+  }
+}
+
+/**
+ * 仅在内存中解析本机 GitHub 凭据（环境变量优先，其次 git credential fill）。
+ * 绝不打印、写盘或随 API 返回给前端。
+ */
+export function resolveGithubToken({ env = process.env, spawnFn = spawnSync } = {}) {
+  const fromEnv = String(env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const res = spawnFn('git', ['credential', 'fill'], {
+      input: 'protocol=https\nhost=github.com\n\n',
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (res.status !== 0 || !res.stdout) return '';
+    const match = String(res.stdout).match(/^password=(.+)$/m);
+    return match ? match[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 从完整 Actions job 日志中提取失败上下文（去掉每行 ISO 时间戳前缀，限制输出长度）。
+ */
+export function summarizeCloudLogs(rawLog, { maxChars = 14000 } = {}) {
+  const lines = String(rawLog || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/, ''));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  if (lines.join('\n').length <= maxChars && lines.length <= 180) {
+    return { text: lines.join('\n'), truncated: false };
+  }
+  const errorPattern = /not ok \d+|ERR_ASSERTION|AssertionError|##\[error\]|error\[E\d+\]|^error:|^FAIL\b|panicked at|^fatal:/i;
+  const ranges = [];
+  lines.forEach((line, idx) => {
+    if (!errorPattern.test(line)) return;
+    const start = Math.max(0, idx - 4);
+    const end = Math.min(lines.length, idx + 10);
+    const last = ranges[ranges.length - 1];
+    if (last && start <= last.end + 1) last.end = Math.max(last.end, end);
+    else ranges.push({ start, end });
+  });
+  const tailStart = Math.max(0, lines.length - 25);
+  if (ranges.length && ranges[ranges.length - 1].end >= tailStart) ranges.pop();
+  const chunks = ranges.map((r) => lines.slice(r.start, r.end).join('\n'));
+  let text = chunks.join('\n…（省略中间日志）…\n');
+  const tail = lines.slice(tailStart).join('\n');
+  if (text.length + tail.length + 40 > maxChars) {
+    const headBudget = Math.max(2000, Math.floor(maxChars * 0.72));
+    text = `${text.slice(0, headBudget)}\n…（错误摘要过长，已截断）…\n\n${tail}`;
+    return { text, truncated: true };
+  }
+  text = text ? `${text}\n…（省略中间日志）…\n${tail}` : tail;
+  return { text, truncated: true };
+}
+
+/**
+ * 查询最近一次云端构建；若失败则拉取失败 job 与日志摘要，供工作台直接展示。
+ */
+export async function fetchCloudBuildLogs(repo, {
+  token,
+  resolveToken = resolveGithubToken,
+  fetchFn = fetch,
+  timeoutMs = 15000,
+  maxChars = 14000,
+} = {}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ''))) {
+    return { ok: false, state: 'unknown', message: '未识别 GitHub 仓库，请先保存 GitHub 远程' };
+  }
+  const status = await fetchCloudBuildStatus(repo, { fetchFn, timeoutMs });
+  if (!status.ok || status.state !== 'failed') {
+    return { ...status, logs: '', failedSteps: [] };
+  }
+  const effectiveToken = token !== undefined ? token : resolveToken();
+  const authHeaders = (t) => ({
+    accept: 'application/vnd.github+json',
+    'user-agent': 'aimux-studio',
+    ...(t ? { authorization: `Bearer ${t}` } : {}),
+  });
+  try {
+    const jobsRes = await fetchFn(`https://api.github.com/repos/${repo}/actions/runs/${status.runId}/jobs?per_page=30`, {
+      headers: authHeaders(effectiveToken),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!jobsRes.ok) throw new Error(`HTTP ${jobsRes.status}`);
+    const jobsData = await jobsRes.json();
+    const jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
+    const job = jobs.find((j) => j.conclusion && j.conclusion !== 'success') || jobs[0];
+    if (!job) return { ...status, logs: '', failedSteps: [], message: `${status.message}（未找到 job 详情）` };
+    const failedSteps = (Array.isArray(job.steps) ? job.steps : [])
+      .filter((s) => s.conclusion === 'failure')
+      .map((s) => s.name);
+    if (!effectiveToken) {
+      return {
+        ...status,
+        jobName: job.name,
+        failedSteps,
+        needsAuth: true,
+        logs: '',
+        message: `${status.message}；未检测到本机 GitHub 凭据，无法直接拉取日志，请点击「打开 Actions」查看`,
+      };
+    }
+    const logRes = await fetchFn(`https://api.github.com/repos/${repo}/actions/jobs/${job.id}/logs`, {
+      headers: authHeaders(effectiveToken),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (logRes.status === 401 || logRes.status === 403 || logRes.status === 404) {
+      return {
+        ...status,
+        jobName: job.name,
+        failedSteps,
+        needsAuth: true,
+        logs: '',
+        message: `${status.message}；当前 GitHub 凭据无权读取 Actions 日志（HTTP ${logRes.status}），请点击「打开 Actions」查看`,
+      };
+    }
+    if (!logRes.ok) throw new Error(`HTTP ${logRes.status}`);
+    const { text, truncated } = summarizeCloudLogs(await logRes.text(), { maxChars });
+    return { ...status, jobName: job.name, failedSteps, needsAuth: false, logs: text, truncated };
+  } catch (err) {
+    return {
+      ...status,
+      needsAuth: false,
+      logs: '',
+      message: `${status.message}；拉取日志失败（${err instanceof Error ? err.message : String(err)}），请点击「打开 Actions」查看`,
+    };
   }
 }
 
@@ -411,6 +542,17 @@ export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.r
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/release/logs') {
+        const overview = collectStudioOverview(process.env, rootDir);
+        if (!overview.git.repo) {
+          sendJson(200, { ok: false, state: 'unknown', message: '未配置 GitHub 远程仓库' });
+          return;
+        }
+        const result = await fetchCloudBuildLogs(overview.git.repo, { fetchFn });
+        sendJson(200, { ...result, releaseUrl: `https://github.com/${overview.git.repo}/releases/latest` });
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/git/remote') {
         if (current?.status === 'running') {
           sendJson(409, { ok: false, error: '任务运行中，请等待完成或停止后再修改 Git 远程' });
@@ -533,8 +675,13 @@ export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.r
       return;
     }
     if (req.method === 'GET' && url.pathname === '/favicon.png') {
-      const icon = path.join(ROOT, 'src-tauri', 'icons', '32x32.png');
-      if (fs.existsSync(icon)) {
+      const candidates = [
+        path.join(PUBLIC_DIR, 'favicon.png'),
+        path.join(ROOT, 'ui', 'public', 'favicon.png'),
+        path.join(ROOT, 'src-tauri', 'icons', '32x32.png'),
+      ];
+      const icon = candidates.find((file) => fs.existsSync(file));
+      if (icon) {
         send(200, fs.readFileSync(icon), 'image/png');
         return;
       }

@@ -117,6 +117,17 @@
               <a id="cloudStatusLink" href="#" target="_blank" rel="noreferrer">打开 Actions</a>
             </span>
           </div>
+          <div class="cloud-logs" id="cloudLogsPanel" hidden>
+            <div class="cloud-logs-head">
+              <span class="cloud-logs-title" id="cloudLogsTitle">云端失败日志</span>
+              <span class="cloud-actions">
+                <button type="button" class="link-btn" id="btnRefreshCloudLogs">重新拉取</button>
+                <button type="button" class="link-btn" id="btnCopyCloudLogs">复制日志</button>
+                <button type="button" class="link-btn" id="btnToggleCloudLogs">收起</button>
+              </span>
+            </div>
+            <pre class="cloud-logs-view" id="cloudLogsView"></pre>
+          </div>
           <details class="local-release">
             <summary>本地出包并生成更新清单（不推送 Git）</summary>
             <label class="field">

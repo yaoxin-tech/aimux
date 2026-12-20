@@ -51,7 +51,7 @@ function makeFixture(t) {
 
 test('buildMatrix describes installed and dry-run effects with metadata', async (t) => {
   const fixture = makeFixture(t);
-  const matrix = await buildMatrix(fixture);
+  const matrix = await buildMatrix({ ...fixture, hosts: ['claude-code', 'zcode', 'acp', 'generic'] });
   const alpha = matrix.rows.find((row) => row.id === 'alpha');
   assert.ok(alpha);
 

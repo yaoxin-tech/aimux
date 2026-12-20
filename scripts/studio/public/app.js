@@ -15,6 +15,9 @@
   var lastRunDryRun = false;
   var cloudPollTimer = null;
   var cloudPollCount = 0;
+  var cloudLogsRunUrl = '';
+  var cloudLogsText = '';
+  var cloudLogsLoading = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var logView = $('logView');
@@ -283,8 +286,10 @@
         row.className = 'cloud-status error';
         text.textContent = '✕ ' + res.message;
         showBanner('error', res.message + '：' + target);
+        loadCloudLogs(target, false);
         return;
       }
+      hideCloudLogs();
       if (res.state === 'running') {
         row.className = 'cloud-status info';
         text.textContent = '● ' + res.message + '（可离开本页，稍后点击「刷新状态」）';
@@ -302,9 +307,54 @@
     });
   }
 
+  function hideCloudLogs() {
+    cloudLogsRunUrl = '';
+    cloudLogsText = '';
+    $('cloudLogsPanel').hidden = true;
+  }
+
+  function loadCloudLogs(runUrl, force) {
+    if (cloudLogsLoading) return;
+    if (!force && cloudLogsRunUrl === runUrl && cloudLogsText) {
+      $('cloudLogsPanel').hidden = false;
+      return;
+    }
+    cloudLogsLoading = true;
+    cloudLogsRunUrl = runUrl;
+    var panel = $('cloudLogsPanel');
+    var view = $('cloudLogsView');
+    panel.hidden = false;
+    $('cloudLogsTitle').textContent = '云端失败日志（正在拉取…）';
+    view.hidden = false;
+    view.textContent = '正在通过本机 GitHub 凭据读取 Actions 日志…';
+    $('btnToggleCloudLogs').textContent = '收起';
+    api('/api/release/logs').then(function (res) {
+      if (res.state !== 'failed') {
+        hideCloudLogs();
+        checkCloudStatus(false);
+        return;
+      }
+      var steps = res.failedSteps && res.failedSteps.length ? '失败步骤：' + res.failedSteps.join('、') : '';
+      $('cloudLogsTitle').textContent = '云端失败日志' + (res.jobName ? ' · ' + res.jobName : '');
+      if (res.logs) {
+        cloudLogsText = (steps ? steps + '\n\n' : '') + res.logs + (res.truncated ? '\n\n（已截取关键错误片段，完整日志请点击「打开 Actions」）' : '');
+      } else {
+        cloudLogsText = (steps ? steps + '\n\n' : '') + (res.message || '未获取到日志内容，请点击「打开 Actions」查看完整日志。');
+      }
+      view.textContent = cloudLogsText;
+      if (res.needsAuth) $('cloudLogsTitle').textContent += '（需要本机 GitHub 凭据）';
+    }).catch(function (err) {
+      cloudLogsText = '拉取云端日志失败：' + err.message + '，请点击「打开 Actions」查看。';
+      view.textContent = cloudLogsText;
+    }).finally(function () {
+      cloudLogsLoading = false;
+    });
+  }
+
   function startTask(action, extra) {
     lastRunDryRun = action === 'release' && Boolean(extra && extra.dryRun);
     if (cloudPollTimer) { window.clearTimeout(cloudPollTimer); cloudPollTimer = null; }
+    hideCloudLogs();
     showBanner('info', '正在启动任务…');
     return api('/api/run', { method: 'POST', body: Object.assign({ action: action }, extra || {}) }).then(function (res) {
       if (!res.ok) {
@@ -436,6 +486,15 @@
   });
   $('btnRefresh').addEventListener('click', refreshOverview);
   $('btnCheckCloud').addEventListener('click', function () { cloudPollCount = 0; checkCloudStatus(false); });
+  $('btnRefreshCloudLogs').addEventListener('click', function () { loadCloudLogs(cloudLogsRunUrl, true); });
+  $('btnCopyCloudLogs').addEventListener('click', function () {
+    if (navigator.clipboard && cloudLogsText) navigator.clipboard.writeText(cloudLogsText).then(function () { showBanner('success', '云端失败日志已复制到剪贴板'); });
+  });
+  $('btnToggleCloudLogs').addEventListener('click', function () {
+    var view = $('cloudLogsView');
+    view.hidden = !view.hidden;
+    $('btnToggleCloudLogs').textContent = view.hidden ? '展开' : '收起';
+  });
   $('btnStop').addEventListener('click', function () { api('/api/stop', { method: 'POST', body: {} }).then(pollTask); });
   $('btnOpenBundle').addEventListener('click', function () {
     api('/api/open', { method: 'POST', body: { target: 'bundle' } }).then(function (r) { if (!r.ok) showBanner('error', r.error); });

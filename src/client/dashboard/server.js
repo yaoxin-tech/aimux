@@ -180,8 +180,10 @@ export async function buildAcpData({ registry, db, zedFile } = {}) {
  * manifest-default install options. autoOff marks an applicable *Auto option
  * (zcodeAuto/cursorAuto) that is off for that cell.
  */
-export async function buildMatrix({ registry, db, clientConfig, home }) {
-  const hosts = [...listAllHosts().filter((h) => !h.notDetected).map((h) => h.host), 'generic'];
+export async function buildMatrix({ registry, db, clientConfig, home, hosts: hostFilter }) {
+  const hosts = hostFilter
+    ? [...hostFilter]
+    : [...listAllHosts().filter((h) => !h.notDetected).map((h) => h.host), 'generic'];
   const installed = db.list();
   const rows = [];
   for (const p of registry.list()) {
