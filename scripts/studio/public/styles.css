@@ -189,7 +189,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mon
 .cloud-logs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: 11.5px; border-bottom: 1px solid var(--border); background: var(--bg-soft, rgba(127,127,127,.08)); color: var(--text-secondary); }
 .cloud-logs-head .link-btn { color: var(--accent); }
 .cloud-logs-title { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cloud-logs-view { margin: 0; max-height: 300px; padding: 10px 12px; overflow: auto; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.cloud-steps { display: flex; flex-wrap: wrap; gap: 5px; padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.cloud-step { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; line-height: 1.5; background: var(--bg-soft, rgba(127,127,127,.08)); color: var(--text-secondary); }
+.cloud-step.success { background: var(--success-soft); color: var(--success); }
+.cloud-step.failure { background: var(--danger-soft); color: var(--danger); }
+.cloud-step.in_progress { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
+.cloud-logs-view { margin: 0; max-height: 340px; min-height: 90px; padding: 10px 12px; overflow: auto; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .cloud-logs-view[hidden] { display: none; }
 .banner.success { background: var(--success-soft); color: var(--success); }
 .banner.error { background: var(--danger-soft); color: var(--danger); }

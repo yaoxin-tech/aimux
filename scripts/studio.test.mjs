@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote, fetchCloudBuildStatus, fetchCloudBuildLogs, resolveGithubToken, summarizeCloudLogs } from './studio/server.mjs';
+import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote, fetchCloudBuildStatus, fetchCloudBuildLogs, resolveGithubToken, summarizeCloudLogs, formatCloudLogTail } from './studio/server.mjs';
 
 test('normalizeGithubRemote accepts owner/repo, HTTPS, SSH and github: forms while rejecting junk', () => {
   assert.deepEqual(normalizeGithubRemote('acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
@@ -367,4 +367,52 @@ test('fetchCloudBuildLogs returns failed job logs with auth and degrades gracefu
   const running = await fetchCloudBuildLogs('acme/aimux', { token: 'mock-token', fetchFn: runningFetch });
   assert.equal(running.state, 'running');
   assert.equal(running.logs, '');
+});
+
+test('formatCloudLogTail keeps head and latest packaging output within budget', () => {
+  const short = formatCloudLogTail('2026-12-20T10:00:00.0000000Z line-1\n2026-12-20T10:00:01.0000000Z line-2\n');
+  assert.deepEqual(short, { text: 'line-1\nline-2', truncated: false });
+
+  const long = Array.from({ length: 500 }, (_, i) => `2026-12-20T10:00:00.0000000Z build output ${i} ${'x'.repeat(40)}`).join('\n');
+  const tail = formatCloudLogTail(long, { maxChars: 2000 });
+  assert.equal(tail.truncated, true);
+  assert.ok(tail.text.length <= 2100);
+  assert.match(tail.text, /build output 0 /);
+  assert.match(tail.text, /省略中间日志/);
+  assert.match(tail.text, /build output 499 /);
+});
+
+test('fetchCloudBuildLogs returns packaging tail/full logs on success and live steps while running', async () => {
+  const successRuns = { workflow_runs: [{ id: 101, status: 'completed', conclusion: 'success', head_branch: 'desktop-v0.1.0' }] };
+  const steps = [
+    { name: 'Run tests', status: 'completed', conclusion: 'success', started_at: '2026-12-20T10:00:00Z', completed_at: '2026-12-20T10:01:00Z' },
+    { name: 'Build Tauri desktop installer', status: 'completed', conclusion: 'success' },
+  ];
+  const rawLog = Array.from({ length: 400 }, (_, i) => `2026-12-20T10:02:00.0000000Z cargo build line ${i}`).join('\n');
+  const makeFetch = (runPayload, logStatus = 200) => async (url) => {
+    if (url.includes('/runs?per_page=1')) return { ok: true, json: async () => runPayload };
+    if (url.includes('/logs')) return { ok: logStatus === 200, status: logStatus, text: async () => rawLog };
+    if (url.includes('/jobs')) return { ok: true, json: async () => ({ jobs: [{ id: 8, name: 'windows-installer', conclusion: 'success', steps }] }) };
+    throw new Error('unexpected ' + url);
+  };
+
+  const tail = await fetchCloudBuildLogs('acme/aimux', { token: 'tok', maxChars: 2000, fetchFn: makeFetch(successRuns) });
+  assert.equal(tail.state, 'success');
+  assert.equal(tail.steps.length, 2);
+  assert.equal(tail.steps[1].name, 'Build Tauri desktop installer');
+  assert.equal(tail.truncated, true);
+  assert.match(tail.logs, /cargo build line 399/);
+  assert.doesNotMatch(tail.logs, /cargo build line 100\n/);
+
+  const full = await fetchCloudBuildLogs('acme/aimux', { token: 'tok', mode: 'full', fetchFn: makeFetch(successRuns) });
+  assert.equal(full.mode, 'full');
+  assert.match(full.logs, /cargo build line 100\n/);
+  assert.match(full.logs, /cargo build line 399/);
+
+  const runningRuns = { workflow_runs: [{ id: 102, status: 'in_progress', head_branch: 'desktop-v0.1.0' }] };
+  const live = await fetchCloudBuildLogs('acme/aimux', { token: 'tok', fetchFn: makeFetch(runningRuns, 404) });
+  assert.equal(live.state, 'running');
+  assert.equal(live.logsPending, true);
+  assert.equal(live.steps.length, 2);
+  assert.equal(live.needsAuth, false);
 });

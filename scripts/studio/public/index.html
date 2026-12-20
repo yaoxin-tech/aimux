@@ -119,13 +119,15 @@
           </div>
           <div class="cloud-logs" id="cloudLogsPanel" hidden>
             <div class="cloud-logs-head">
-              <span class="cloud-logs-title" id="cloudLogsTitle">云端失败日志</span>
+              <span class="cloud-logs-title" id="cloudLogsTitle">云端构建日志</span>
               <span class="cloud-actions">
+                <button type="button" class="link-btn" id="btnFullCloudLogs" hidden>完整日志</button>
                 <button type="button" class="link-btn" id="btnRefreshCloudLogs">重新拉取</button>
                 <button type="button" class="link-btn" id="btnCopyCloudLogs">复制日志</button>
                 <button type="button" class="link-btn" id="btnToggleCloudLogs">收起</button>
               </span>
             </div>
+            <div class="cloud-steps" id="cloudSteps" hidden></div>
             <pre class="cloud-logs-view" id="cloudLogsView"></pre>
           </div>
           <details class="local-release">

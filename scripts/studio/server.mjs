@@ -151,21 +151,46 @@ export function summarizeCloudLogs(rawLog, { maxChars = 14000 } = {}) {
 }
 
 /**
- * 查询最近一次云端构建；若失败则拉取失败 job 与日志摘要，供工作台直接展示。
+ * 提取构建日志尾部（保留开头环境信息与最新打包输出，去掉每行 ISO 时间戳前缀）。
+ */
+export function formatCloudLogTail(rawLog, { maxChars = 20000 } = {}) {
+  const lines = String(rawLog || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/, ''));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const full = lines.join('\n');
+  if (full.length <= maxChars) return { text: full, truncated: false };
+  const head = lines.slice(0, 15).join('\n');
+  const tailBudget = Math.max(500, maxChars - head.length - 120);
+  const tail = full.slice(-tailBudget);
+  const firstNewline = tail.indexOf('\n');
+  const cleanTail = firstNewline >= 0 ? tail.slice(firstNewline + 1) : tail;
+  return {
+    text: `${head}\n…（省略中间日志，点击「完整日志」查看全部）…\n${cleanTail}`,
+    truncated: true,
+  };
+}
+
+/**
+ * 查询最近一次云端构建的 job 步骤与日志，供工作台直接展示：
+ * - running：返回实时步骤进度；若 GitHub 已生成缓冲日志则一并返回尾部；
+ * - success：返回打包日志尾部（可通过 mode=full 获取完整日志）；
+ * - failed：默认提取错误摘要（可通过 mode=full 获取完整日志）。
  */
 export async function fetchCloudBuildLogs(repo, {
   token,
   resolveToken = resolveGithubToken,
   fetchFn = fetch,
   timeoutMs = 15000,
-  maxChars = 14000,
+  maxChars = 20000,
+  mode = 'auto',
 } = {}) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ''))) {
     return { ok: false, state: 'unknown', message: '未识别 GitHub 仓库，请先保存 GitHub 远程' };
   }
   const status = await fetchCloudBuildStatus(repo, { fetchFn, timeoutMs });
-  if (!status.ok || status.state !== 'failed') {
-    return { ...status, logs: '', failedSteps: [] };
+  if (!status.ok || (status.state !== 'failed' && status.state !== 'success' && status.state !== 'running')) {
+    return { ...status, logs: '', failedSteps: [], steps: [] };
   }
   const effectiveToken = token !== undefined ? token : resolveToken();
   const authHeaders = (t) => ({
@@ -181,16 +206,23 @@ export async function fetchCloudBuildLogs(repo, {
     if (!jobsRes.ok) throw new Error(`HTTP ${jobsRes.status}`);
     const jobsData = await jobsRes.json();
     const jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
-    const job = jobs.find((j) => j.conclusion && j.conclusion !== 'success') || jobs[0];
-    if (!job) return { ...status, logs: '', failedSteps: [], message: `${status.message}（未找到 job 详情）` };
-    const failedSteps = (Array.isArray(job.steps) ? job.steps : [])
-      .filter((s) => s.conclusion === 'failure')
-      .map((s) => s.name);
+    const job = (status.state === 'failed' && jobs.find((j) => j.conclusion && j.conclusion !== 'success')) || jobs[0];
+    if (!job) return { ...status, logs: '', failedSteps: [], steps: [], message: `${status.message}（未找到 job 详情）` };
+    const rawSteps = Array.isArray(job.steps) ? job.steps : [];
+    const steps = rawSteps.map((s) => ({
+      name: s.name,
+      status: s.status,
+      conclusion: s.conclusion || null,
+      startedAt: s.started_at || null,
+      completedAt: s.completed_at || null,
+    }));
+    const failedSteps = steps.filter((s) => s.conclusion === 'failure').map((s) => s.name);
     if (!effectiveToken) {
       return {
         ...status,
         jobName: job.name,
         failedSteps,
+        steps,
         needsAuth: true,
         logs: '',
         message: `${status.message}；未检测到本机 GitHub 凭据，无法直接拉取日志，请点击「打开 Actions」查看`,
@@ -200,24 +232,38 @@ export async function fetchCloudBuildLogs(repo, {
       headers: authHeaders(effectiveToken),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (status.state === 'running' && (logRes.status === 404 || logRes.status === 202)) {
+      return { ...status, jobName: job.name, failedSteps, steps, needsAuth: false, logs: '', logsPending: true };
+    }
     if (logRes.status === 401 || logRes.status === 403 || logRes.status === 404) {
       return {
         ...status,
         jobName: job.name,
         failedSteps,
+        steps,
         needsAuth: true,
         logs: '',
         message: `${status.message}；当前 GitHub 凭据无权读取 Actions 日志（HTTP ${logRes.status}），请点击「打开 Actions」查看`,
       };
     }
     if (!logRes.ok) throw new Error(`HTTP ${logRes.status}`);
-    const { text, truncated } = summarizeCloudLogs(await logRes.text(), { maxChars });
-    return { ...status, jobName: job.name, failedSteps, needsAuth: false, logs: text, truncated };
+    const raw = await logRes.text();
+    if (mode === 'full') {
+      const fullLimit = 500000;
+      const clean = raw.split(/\r?\n/).map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/, '')).join('\n');
+      const text = clean.length > fullLimit ? `${clean.slice(0, 40000)}\n…（日志超过 500 KB，已截断中段）…\n${clean.slice(-(fullLimit - 40000))}` : clean;
+      return { ...status, jobName: job.name, failedSteps, steps, needsAuth: false, mode: 'full', logs: text, truncated: clean.length > fullLimit };
+    }
+    const result = status.state === 'failed'
+      ? summarizeCloudLogs(raw, { maxChars: 14000 })
+      : formatCloudLogTail(raw, { maxChars });
+    return { ...status, jobName: job.name, failedSteps, steps, needsAuth: false, mode: 'auto', logs: result.text, truncated: result.truncated };
   } catch (err) {
     return {
       ...status,
       needsAuth: false,
       logs: '',
+      steps: [],
       message: `${status.message}；拉取日志失败（${err instanceof Error ? err.message : String(err)}），请点击「打开 Actions」查看`,
     };
   }
@@ -548,7 +594,10 @@ export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.r
           sendJson(200, { ok: false, state: 'unknown', message: '未配置 GitHub 远程仓库' });
           return;
         }
-        const result = await fetchCloudBuildLogs(overview.git.repo, { fetchFn });
+        const result = await fetchCloudBuildLogs(overview.git.repo, {
+          fetchFn,
+          mode: url.searchParams.get('mode') === 'full' ? 'full' : 'auto',
+        });
         sendJson(200, { ...result, releaseUrl: `https://github.com/${overview.git.repo}/releases/latest` });
         return;
       }
