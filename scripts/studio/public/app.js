@@ -19,8 +19,11 @@
   var cloudLogsKey = '';
   var cloudLogsState = '';
   var cloudLogsMode = 'auto';
-  var cloudLogsText = '';
   var cloudLogsLoading = false;
+  var cloudConsoleRunKey = '';
+  var cloudConsoleLines = [];
+  var cloudLastPayload = null;
+  var cloudStepsCollapsed = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var logView = $('logView');
@@ -191,16 +194,27 @@
     banner.textContent = text || '';
   }
 
-  function appendLogs(lines) {
+  function appendConsoleLines(lines) {
     if (!lines.length) return;
     var nearBottom = logView.scrollHeight - logView.scrollTop - logView.clientHeight < 60;
-    lines.forEach(function (entry) {
-      lastSeq = Math.max(lastSeq, entry.seq);
-      logLines.push(entry.text);
-    });
+    lines.forEach(function (line) { logLines.push(line); });
     if (logLines.length > 2000) logLines = logLines.slice(-2000);
     logView.textContent = logLines.join('\n');
     if (nearBottom) logView.scrollTop = logView.scrollHeight;
+  }
+
+  function appendLogs(lines) {
+    if (!lines.length) return;
+    lines.forEach(function (entry) {
+      lastSeq = Math.max(lastSeq, entry.seq);
+    });
+    appendConsoleLines(lines.map(function (entry) { return entry.text; }));
+  }
+
+  function resetCloudConsole() {
+    cloudConsoleRunKey = '';
+    cloudConsoleLines = [];
+    cloudLastPayload = null;
   }
 
   function updateTaskUi(task) {
@@ -217,6 +231,7 @@
       lastSeq = 0;
       logLines = [];
       logView.textContent = '';
+      resetCloudConsole();
       showBanner('', '');
     }
     appendLogs(task.logs || []);
@@ -317,7 +332,7 @@
     cloudLogsKey = '';
     cloudLogsState = '';
     cloudLogsMode = 'auto';
-    cloudLogsText = '';
+    resetCloudConsole();
     $('cloudLogsPanel').hidden = true;
   }
 
@@ -328,7 +343,7 @@
       box.hidden = true;
       return;
     }
-    box.hidden = false;
+    box.hidden = cloudStepsCollapsed;
     steps.forEach(function (step) {
       var chip = document.createElement('span');
       var cls = step.conclusion === 'success' ? 'success'
@@ -341,10 +356,79 @@
     });
   }
 
+  function buildCloudLogBlock(res) {
+    var lines = ['── 云端构建日志 · ' + (res.tag || '') + ' · ' + (res.jobName || 'windows-installer') + ' ──'];
+    if (res.steps && res.steps.length && !res.logs) {
+      lines.push('当前步骤：' + res.steps.map(function (s) {
+        return (s.conclusion === 'success' ? '✓ ' : (s.conclusion === 'failure' ? '✕ ' : (s.status === 'in_progress' ? '● ' : '○ '))) + s.name;
+      }).join('  '));
+    }
+    if (res.failedSteps && res.failedSteps.length) lines.push('失败步骤：' + res.failedSteps.join('、'));
+    if (res.logs) {
+      lines = lines.concat(res.logs.split('\n'));
+      if (res.truncated) {
+        lines.push(cloudLogsMode === 'full'
+          ? '（日志超过 500 KB，已截取首尾）'
+          : (res.state === 'failed' ? '（已提取关键错误片段，点击上方「完整日志」查看全部）' : '（已展示日志尾部，点击上方「完整日志」查看全部）'));
+      }
+    } else if (res.logsPending) {
+      lines.push('GitHub 正在云端打包，日志归档后自动输出到此处（每 15 秒刷新步骤进度）…');
+    } else {
+      lines.push(res.message || '暂未获取到日志内容，请点击「打开 Actions」查看。');
+    }
+    return lines;
+  }
+
+  function stepChanges(prevSteps, nextSteps) {
+    var prevMap = {};
+    (prevSteps || []).forEach(function (s) { prevMap[s.name] = s.status + ':' + (s.conclusion || ''); });
+    var out = [];
+    (nextSteps || []).forEach(function (s) {
+      var sig = s.status + ':' + (s.conclusion || '');
+      if (prevMap[s.name] === sig) return;
+      if (s.conclusion === 'success') out.push('[cloud] ✓ ' + s.name);
+      else if (s.conclusion === 'failure' || s.conclusion === 'cancelled') out.push('[cloud] ✕ ' + s.name + '（' + s.conclusion + '）');
+      else if (s.status === 'in_progress') out.push('[cloud] ● 开始执行：' + s.name);
+    });
+    return out;
+  }
+
+  function syncCloudToConsole(res, forceReset) {
+    var key = String(res.runId || '') + '|' + res.state + '|' + cloudLogsMode;
+    var nextLines = buildCloudLogBlock(res);
+    var prev = cloudLastPayload;
+    var isNewBlock = forceReset || key !== cloudConsoleRunKey;
+
+    if (isNewBlock) {
+      appendConsoleLines((logLines.length ? [''] : []).concat(nextLines));
+      cloudConsoleRunKey = key;
+      cloudConsoleLines = nextLines;
+      cloudLastPayload = res;
+      return;
+    }
+
+    var oldLines = cloudConsoleLines;
+    var prefix = 0;
+    while (prefix < oldLines.length && prefix < nextLines.length && oldLines[prefix] === nextLines[prefix]) prefix += 1;
+    var suffix = 0;
+    while (
+      suffix < oldLines.length - prefix
+      && suffix < nextLines.length - prefix
+      && oldLines[oldLines.length - 1 - suffix] === nextLines[nextLines.length - 1 - suffix]
+    ) suffix += 1;
+    var added = nextLines.slice(prefix, nextLines.length - suffix);
+    var changes = prev ? stepChanges(prev.steps, res.steps) : [];
+    if (changes.length || added.length) {
+      appendConsoleLines(changes.concat(added));
+    }
+    cloudConsoleLines = nextLines;
+    cloudLastPayload = res;
+  }
+
   function loadCloudLogs(runUrl, state, force) {
     if (cloudLogsLoading) return;
     var key = runUrl + '|' + state + '|' + cloudLogsMode;
-    if (!force && cloudLogsKey === key && cloudLogsText && state !== 'running') {
+    if (!force && cloudLogsKey === key && cloudLastPayload && state !== 'running') {
       $('cloudLogsPanel').hidden = false;
       return;
     }
@@ -353,16 +437,11 @@
     cloudLogsRunUrl = runUrl;
     cloudLogsState = state;
     var panel = $('cloudLogsPanel');
-    var view = $('cloudLogsView');
-    var nearBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 40;
     panel.hidden = false;
-    $('btnToggleCloudLogs').textContent = '收起';
     if (!silent) {
       $('cloudLogsTitle').textContent = '云端构建日志（正在拉取…）';
-      $('cloudSteps').hidden = true;
+      if (!cloudLastPayload) $('cloudSteps').hidden = true;
       $('btnFullCloudLogs').hidden = true;
-      view.hidden = false;
-      view.textContent = '正在通过本机 GitHub 凭据读取 Actions 日志…';
     }
     api('/api/release/logs?mode=' + encodeURIComponent(cloudLogsMode)).then(function (res) {
       if (!res.ok || (res.state !== 'running' && res.state !== 'success' && res.state !== 'failed')) {
@@ -376,35 +455,16 @@
       }
       cloudLogsKey = key;
       renderCloudSteps(res.steps);
-      view.hidden = false;
       var stateLabel = res.state === 'success' ? '（已完成）' : (res.state === 'running' ? '（构建中）' : '');
       $('cloudLogsTitle').textContent = '云端构建日志' + stateLabel + (res.jobName ? ' · ' + res.jobName : '');
       $('btnFullCloudLogs').hidden = res.state === 'running' || Boolean(res.needsAuth) || !res.logs;
       $('btnFullCloudLogs').textContent = cloudLogsMode === 'full' ? '返回精简视图' : '完整日志';
-
-      var parts = [];
-      if (res.failedSteps && res.failedSteps.length) parts.push('失败步骤：' + res.failedSteps.join('、'));
-      if (res.logs) {
-        parts.push(res.logs);
-        if (res.truncated) {
-          parts.push(cloudLogsMode === 'full'
-            ? '（日志超过 500 KB，已截取首尾）'
-            : (res.state === 'failed' ? '（已提取关键错误片段，点击上方「完整日志」查看全部）' : '（已展示日志尾部，点击上方「完整日志」查看全部）'));
-        }
-      } else if (res.logsPending) {
-        parts.push('GitHub 正在云端打包。运行中的步骤日志需等 GitHub 归档后开放下载，构建完成后此处会自动展示完整打包日志（每 15 秒自动刷新步骤进度）。');
-      } else {
-        parts.push(res.message || '暂未获取到日志内容，请点击「打开 Actions」查看。');
-      }
-      if (res.needsAuth) $('cloudLogsTitle').textContent += '（需要本机 GitHub 凭据）';
-      cloudLogsText = parts.join('\n\n');
-      view.textContent = cloudLogsText;
-      if (!silent || nearBottom) view.scrollTop = view.scrollHeight;
+      $('cloudLogsHint').textContent = res.needsAuth
+        ? (res.message || '未检测到本机 GitHub 凭据，请点击「打开 Actions」查看')
+        : '云端步骤与打包日志已同步输出到下方「任务日志」';
+      syncCloudToConsole(res, force === true);
     }).catch(function (err) {
-      if (!silent) {
-        cloudLogsText = '拉取云端日志失败：' + err.message + '，请点击「打开 Actions」查看。';
-        view.textContent = cloudLogsText;
-      }
+      if (!silent) $('cloudLogsHint').textContent = '拉取云端日志失败：' + err.message + '，请点击「打开 Actions」查看。';
     }).finally(function () {
       cloudLogsLoading = false;
     });
@@ -553,15 +613,10 @@
     cloudLogsMode = cloudLogsMode === 'full' ? 'auto' : 'full';
     loadCloudLogs(cloudLogsRunUrl, cloudLogsState, true);
   });
-  $('btnCopyCloudLogs').addEventListener('click', function () {
-    if (navigator.clipboard && cloudLogsText) navigator.clipboard.writeText(cloudLogsText).then(function () { showBanner('success', '云端构建日志已复制到剪贴板'); });
-  });
   $('btnToggleCloudLogs').addEventListener('click', function () {
-    var view = $('cloudLogsView');
-    var collapsed = !view.hidden;
-    view.hidden = collapsed;
-    $('cloudSteps').hidden = collapsed || !$('cloudSteps').childNodes.length;
-    $('btnToggleCloudLogs').textContent = collapsed ? '展开' : '收起';
+    cloudStepsCollapsed = !cloudStepsCollapsed;
+    $('cloudSteps').hidden = cloudStepsCollapsed || !$('cloudSteps').childNodes.length;
+    $('btnToggleCloudLogs').textContent = cloudStepsCollapsed ? '展开步骤' : '收起步骤';
   });
   $('btnStop').addEventListener('click', function () { api('/api/stop', { method: 'POST', body: {} }).then(pollTask); });
   $('btnOpenBundle').addEventListener('click', function () {
@@ -573,7 +628,11 @@
   $('btnGenManifest').addEventListener('click', function () {
     startTask('manifest', { baseUrl: $('inputBaseUrl').value.trim() });
   });
-  $('btnClearLogs').addEventListener('click', function () { logLines = []; logView.textContent = ''; });
+  $('btnClearLogs').addEventListener('click', function () {
+    logLines = [];
+    logView.textContent = '';
+    if (cloudLastPayload && cloudConsoleRunKey) cloudConsoleLines = buildCloudLogBlock(cloudLastPayload);
+  });
   $('btnCopyLogs').addEventListener('click', function () {
     var text = logLines.join('\n');
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { showBanner('success', '日志已复制到剪贴板'); });
@@ -583,7 +642,7 @@
     showBanner('error', '缺少访问令牌，请通过根目录 desktop-studio.cmd 启动并打开工作台。');
   } else {
     refreshOverview();
-    pollTask();
+    pollTask().then(function () { checkCloudStatus(false); });
     window.setInterval(pollTask, 600);
   }
 })();
