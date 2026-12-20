@@ -110,6 +110,13 @@
             <button type="button" class="btn secondary" data-run="release-dry">预演检查</button>
             <button type="button" class="btn primary" data-run="release-cloud">发布到 GitHub</button>
           </div>
+          <div class="cloud-status" id="cloudStatusRow" hidden>
+            <span id="cloudStatusText"></span>
+            <span class="cloud-actions">
+              <button type="button" class="link-btn" id="btnCheckCloud">刷新状态</button>
+              <a id="cloudStatusLink" href="#" target="_blank" rel="noreferrer">打开 Actions</a>
+            </span>
+          </div>
           <details class="local-release">
             <summary>本地出包并生成更新清单（不推送 Git）</summary>
             <label class="field">

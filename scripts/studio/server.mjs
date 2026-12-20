@@ -64,6 +64,34 @@ function runCapture(cmd, args, env = process.env, cwd = ROOT) {
   return res.status === 0 ? String(res.stdout || '').trim() : '';
 }
 
+export async function fetchCloudBuildStatus(repo, { fetchFn = fetch, timeoutMs = 6000 } = {}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ''))) {
+    return { ok: false, state: 'unknown', message: '未识别 GitHub 仓库，请先保存 GitHub 远程' };
+  }
+  const actionsUrl = `https://github.com/${repo}/actions`;
+  try {
+    const res = await fetchFn(`https://api.github.com/repos/${repo}/actions/workflows/desktop-build.yml/runs?per_page=1`, {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'aimux-studio' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const run = Array.isArray(data.workflow_runs) ? data.workflow_runs[0] : null;
+    if (!run) return { ok: true, state: 'none', actionsUrl, message: '尚未触发 desktop-build 云端构建' };
+    const runUrl = run.html_url || actionsUrl;
+    const tag = Array.isArray(run.head_branch) ? run.head_branch[0] : (run.head_branch || '');
+    if (run.status !== 'completed') {
+      return { ok: true, state: 'running', runUrl, tag, message: `GitHub Actions 正在构建 ${tag || ''}…`.trim() };
+    }
+    if (run.conclusion === 'success') {
+      return { ok: true, state: 'success', runUrl, tag, message: `${tag || '桌面端'} 云端构建成功，已发布到 GitHub Releases` };
+    }
+    return { ok: true, state: 'failed', runUrl, tag, conclusion: run.conclusion, message: `云端构建未成功（${run.conclusion || run.status}），请查看 Actions 日志` };
+  } catch (err) {
+    return { ok: false, state: 'unknown', actionsUrl, message: `暂时无法连接 GitHub API 查询构建状态（${err instanceof Error ? err.message : String(err)}），请打开 Actions 页面查看` };
+  }
+}
+
 export function collectStudioOverview(env = process.env, rootDir = ROOT) {
   const pkg = readJson(path.join(rootDir, 'package.json')) || {};
   const toolchain = resolveRustToolchain(env);
@@ -311,7 +339,7 @@ function defaultKillTree(child) {
   }
 }
 
-export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.randomBytes(24).toString('hex'), spawnFn = spawn, killTreeFn = defaultKillTree, rootDir = ROOT } = {}) {
+export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.randomBytes(24).toString('hex'), spawnFn = spawn, killTreeFn = defaultKillTree, rootDir = ROOT, fetchFn = fetch } = {}) {
   let current = null;
   let seq = 0;
 
@@ -369,6 +397,17 @@ export function startStudio({ port = DEFAULT_PORT, open = true, token = crypto.r
         overview.dashboardUp = await probeUrl('http://127.0.0.1:4783/api/health');
         overview.viteUp = await probeUrl('http://127.0.0.1:5173/');
         sendJson(200, overview);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/release/status') {
+        const overview = collectStudioOverview(process.env, rootDir);
+        if (!overview.git.repo) {
+          sendJson(200, { ok: false, state: 'unknown', message: '未配置 GitHub 远程仓库' });
+          return;
+        }
+        const status = await fetchCloudBuildStatus(overview.git.repo, { fetchFn });
+        sendJson(200, { ...status, releaseUrl: `https://github.com/${overview.git.repo}/releases/latest` });
         return;
       }
 

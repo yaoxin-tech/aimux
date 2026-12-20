@@ -69,6 +69,7 @@ aimux 的版本变更记录。格式基于 [Keep a Changelog](https://keepachang
 
 ### 修复
 
+- **桌面端 GitHub Actions 构建顺序**：修复 `.github/workflows/desktop-build.yml` 先跑 `npm test` 后构建前端，导致干净检出环境下 `ui/dist` 不存在、暂存资源测试失败的问题；现将 `npm run build` 提前到测试之前，并在工作台与 CLI 中明确区分「标签已推送」与「云端已发布」，新增云端构建状态自动跟踪（构建中 / 成功 / 失败直达日志）
 - **空仓库（已 `git init` 但尚未首次提交）发布报 `fatal: ambiguous argument 'HEAD'`**：发布脚本此前默认 Git 仓库必存在 `HEAD`；现先检测是否有提交，无提交时输出明确的首次提交与推送指引（`git add .` → `git commit` → `git branch -M main` → `git push -u origin main`），工作台 Git 体检卡同步显示「待首次提交」
 - **`desktop-studio.cmd` 双击报「'l' / 'ux' / 'f' / '嬪埌' 不是内部或外部命令」**：批处理内混写了 `chcp 65001` 与无 BOM 的 UTF-8 中文，触发 `cmd.exe` 中途切换代码页后的字节偏移错位；现改为与其余启动脚本一致的纯 ASCII 模板（不切换代码页，中文提示统一由 Node 输出）
 - **`dev-desktop.cmd` 打开桌面版误报「本地服务未启动 / 已意外退出」**：debug 模式下主界面地址为 Vite 开发服务器（`http://localhost:5173/`），后端看门狗此前误从该前端地址解析后端端口（仅识别 `127.0.0.1`，得到 `None`），同时 `dev-desktop.cmd` 复用外层已启动的 4783 服务（无托管子进程），导致启动 1.5 秒后被看门狗必然误判为后端已退出并踢回启动失败页。现看门狗统一读取记录真实后端端口的 `tracked_port`，与前端页面地址彻底解耦

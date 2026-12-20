@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote } from './studio/server.mjs';
+import { startStudio, buildTaskCommand, collectStudioOverview, normalizeGithubRemote, configureGithubRemote, fetchCloudBuildStatus } from './studio/server.mjs';
 
 test('normalizeGithubRemote accepts owner/repo, HTTPS, SSH and github: forms while rejecting junk', () => {
   assert.deepEqual(normalizeGithubRemote('acme/aimux'), { repo: 'acme/aimux', url: 'https://github.com/acme/aimux.git' });
@@ -249,4 +249,29 @@ test('studio HTTP server enforces host/token/CSP, single-task lock, incremental 
     const done = await fetch(`${base}/api/task?since=0`, { headers: auth }).then((r) => r.json());
     assert.equal(done.task.status, 'succeeded');
   });
+});
+
+test('fetchCloudBuildStatus maps GitHub Actions runs to running/success/failed and degrades cleanly on network errors', async () => {
+  const mockFetch = (runs) => async (url) => {
+    assert.match(url, /^https:\/\/api\.github\.com\/repos\/acme\/aimux\/actions\/workflows\/desktop-build\.yml\/runs/);
+    return { ok: true, json: async () => ({ workflow_runs: runs }) };
+  };
+  const running = await fetchCloudBuildStatus('acme/aimux', { fetchFn: mockFetch([{ status: 'in_progress', head_branch: 'desktop-v0.1.0', html_url: 'https://github.com/acme/aimux/actions/runs/1' }]) });
+  assert.equal(running.state, 'running');
+  assert.equal(running.tag, 'desktop-v0.1.0');
+
+  const success = await fetchCloudBuildStatus('acme/aimux', { fetchFn: mockFetch([{ status: 'completed', conclusion: 'success', head_branch: 'desktop-v0.1.0' }]) });
+  assert.equal(success.state, 'success');
+
+  const failed = await fetchCloudBuildStatus('acme/aimux', { fetchFn: mockFetch([{ status: 'completed', conclusion: 'failure', head_branch: 'desktop-v0.1.0' }]) });
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.message, /failure/);
+
+  const offline = await fetchCloudBuildStatus('acme/aimux', { fetchFn: async () => { throw new Error('connect ETIMEDOUT'); } });
+  assert.equal(offline.ok, false);
+  assert.equal(offline.state, 'unknown');
+  assert.match(offline.message, /ETIMEDOUT/);
+
+  const badRepo = await fetchCloudBuildStatus('../evil', { fetchFn: mockFetch([]) });
+  assert.equal(badRepo.ok, false);
 });

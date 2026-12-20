@@ -12,6 +12,9 @@
   var lastStatus = 'idle';
   var pendingConfirm = null;
   var logLines = [];
+  var lastRunDryRun = false;
+  var cloudPollTimer = null;
+  var cloudPollCount = 0;
 
   var $ = function (id) { return document.getElementById(id); };
   var logView = $('logView');
@@ -221,11 +224,18 @@
     if (task.status !== lastStatus) {
       if (task.status === 'succeeded') {
         var msg = '任务完成：' + task.label + (task.longRunning ? '（窗口已关闭）' : '');
-        if (!task.longRunning && task.action !== 'dev' && overview && overview.paths && overview.paths.bundleDir) {
-          msg += '。本地制品目录：' + overview.paths.bundleDir;
+        if (task.action === 'release' && !lastRunDryRun) {
+          msg = '标签已推送，GitHub Actions 正在云端构建（约 5–15 分钟），尚未完成发布。本地制品目录：' + (overview && overview.paths ? overview.paths.bundleDir : '');
+          showBanner('info', msg);
+          refreshOverview();
+          checkCloudStatus(true);
+        } else {
+          if (!task.longRunning && task.action !== 'dev' && overview && overview.paths && overview.paths.bundleDir) {
+            msg += '。本地制品目录：' + overview.paths.bundleDir;
+          }
+          showBanner('success', msg);
+          refreshOverview();
         }
-        showBanner('success', msg);
-        refreshOverview();
       } else if (task.status === 'failed') {
         showBanner('error', '任务失败（退出码 ' + task.exitCode + '），请查看下方日志定位原因。');
       } else if (task.status === 'stopped') {
@@ -245,7 +255,56 @@
     }).catch(function () { /* transient poll failure — retry next tick */ });
   }
 
+  function checkCloudStatus(auto) {
+    if (cloudPollTimer) { window.clearTimeout(cloudPollTimer); cloudPollTimer = null; }
+    var row = $('cloudStatusRow');
+    var text = $('cloudStatusText');
+    var link = $('cloudStatusLink');
+    if (!overview || !overview.git.repo) {
+      row.hidden = true;
+      if (!auto) showBanner('error', '请先保存 GitHub 远程仓库');
+      return;
+    }
+    row.hidden = false;
+    row.className = 'cloud-status';
+    text.textContent = '正在查询 GitHub Actions 构建状态…';
+    link.href = 'https://github.com/' + overview.git.repo + '/actions';
+    return api('/api/release/status').then(function (res) {
+      var target = res.runUrl || res.actionsUrl || link.href;
+      link.href = target;
+      link.textContent = res.state === 'success' ? '打开下载页' : '打开 Actions';
+      if (res.state === 'success') {
+        row.className = 'cloud-status success';
+        text.textContent = '✓ ' + res.message + '（云端制品与客户端升级源已就绪）';
+        showBanner('success', res.message + '：' + (res.releaseUrl || ''));
+        return;
+      }
+      if (res.state === 'failed') {
+        row.className = 'cloud-status error';
+        text.textContent = '✕ ' + res.message;
+        showBanner('error', res.message + '：' + target);
+        return;
+      }
+      if (res.state === 'running') {
+        row.className = 'cloud-status info';
+        text.textContent = '● ' + res.message + '（可离开本页，稍后点击「刷新状态」）';
+        if (auto && cloudPollCount < 40) {
+          cloudPollCount += 1;
+          cloudPollTimer = window.setTimeout(function () { checkCloudStatus(true); }, 15000);
+        }
+        return;
+      }
+      row.className = 'cloud-status';
+      text.textContent = res.message;
+    }).catch(function (err) {
+      row.className = 'cloud-status';
+      text.textContent = '查询构建状态失败：' + err.message;
+    });
+  }
+
   function startTask(action, extra) {
+    lastRunDryRun = action === 'release' && Boolean(extra && extra.dryRun);
+    if (cloudPollTimer) { window.clearTimeout(cloudPollTimer); cloudPollTimer = null; }
     showBanner('info', '正在启动任务…');
     return api('/api/run', { method: 'POST', body: Object.assign({ action: action }, extra || {}) }).then(function (res) {
       if (!res.ok) {
@@ -376,6 +435,7 @@
     updateVersionPreview();
   });
   $('btnRefresh').addEventListener('click', refreshOverview);
+  $('btnCheckCloud').addEventListener('click', function () { cloudPollCount = 0; checkCloudStatus(false); });
   $('btnStop').addEventListener('click', function () { api('/api/stop', { method: 'POST', body: {} }).then(pollTask); });
   $('btnOpenBundle').addEventListener('click', function () {
     api('/api/open', { method: 'POST', body: { target: 'bundle' } }).then(function (r) { if (!r.ok) showBanner('error', r.error); });

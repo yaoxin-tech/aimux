@@ -426,7 +426,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
   }
 
-  process.stdout.write(`\n[ok] 已推送 ${tag}${hasRemoteTag ? '（已覆盖远程同名标签）' : ''}，GitHub Actions 正在构建发布 v${targetVersion}：\n`);
+  process.stdout.write(`\n[ok] 标签 ${tag}${hasRemoteTag ? '（已覆盖远程同名标签）' : ''}已推送，GitHub Actions 已触发云端构建（约 5–15 分钟，构建成功后才会出现在 Releases）：\n`);
   process.stdout.write(`     构建进度：https://github.com/${remoteRepo}/actions\n`);
   process.stdout.write(`     云端制品（MSI / EXE / 更新清单）：https://github.com/${remoteRepo}/releases/latest\n`);
   process.stdout.write(`     本地制品目录：${bundleDir}\n`);
