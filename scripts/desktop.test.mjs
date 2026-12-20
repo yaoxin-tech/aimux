@@ -26,11 +26,15 @@ test('desktop icon generator emits valid PNG sizes and multi-resolution ICO', (t
   generateDesktopIcons({ outDir: tmp });
   const rgba = renderIconRgba(32);
   assert.equal(rgba[3], 0, 'corner outside rounded tile is transparent');
+  const topMargin = (0 * 32 + 16) * 4;
+  assert.equal(rgba[topMargin + 3], 0, 'icon keeps breathing margin around the tile');
   const center = (16 * 32 + 16) * 4;
   assert.ok(rgba[center + 3] > 200, 'center of brand mark is opaque');
-  assert.ok(rgba[center + 1] > 180 && rgba[center] < 100, 'middle multiplex bar is cyan');
+  assert.ok(rgba[center + 1] > 220 && rgba[center + 2] > 220, 'center core node is bright');
+  const beam = (16 * 32 + 9) * 4;
+  assert.ok(rgba[beam + 1] - rgba[beam] > 40 && rgba[beam + 1] > 215 && rgba[beam + 2] > 235, 'signal beam left of core is cyan');
   const topBar = (11 * 32 + 14) * 4;
-  assert.ok(rgba[topBar] > 200 && rgba[topBar + 1] > 200, 'top multiplex bar is white');
+  assert.ok(rgba[topBar] > 200 && rgba[topBar + 1] > 200, 'upper mux loop conduit is white');
 
   assert.deepEqual(pngSize(path.join(tmp, '32x32.png')), { width: 32, height: 32 });
   assert.deepEqual(pngSize(path.join(tmp, '128x128.png')), { width: 128, height: 128 });
@@ -59,6 +63,8 @@ test('tauri.conf.json keeps least-privilege CSP, loopback frames, and staged res
   assert.match(conf.app.security.csp['frame-src'], /http:\/\/127\.0\.0\.1:\*/);
   assert.equal(conf.app.security.csp['object-src'], "'none'");
   assert.doesNotMatch(conf.app.security.csp['script-src'], /unsafe-eval/);
+  assert.equal(conf.bundle.windows.nsis.installerIcon, 'icons/icon.ico');
+  assert.equal(conf.bundle.windows.nsis.uninstallerIcon, 'icons/icon.ico');
 });
 
 test('loopback dashboard origin has an explicit remote capability covering every custom command', () => {

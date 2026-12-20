@@ -72,10 +72,22 @@ fn node_binary() -> String {
 fn entry_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(custom) = env::var("AIMUX_CLI_ENTRY") {
-        candidates.push(PathBuf::from(custom));
+        if !custom.trim().is_empty() {
+            candidates.push(PathBuf::from(custom));
+        }
     }
     if let Some(dir) = resource_dir {
+        // Windows: Tauri's resource_dir() resolves to the executable directory,
+        // while bundled `resources/aimux/` is staged under `<exe_dir>/resources/aimux/`.
+        candidates.push(
+            dir.join("resources")
+                .join("aimux")
+                .join("bin")
+                .join("aimux.js"),
+        );
+        // macOS (.app/Contents/Resources) and Linux resource layouts.
         candidates.push(dir.join("aimux").join("bin").join("aimux.js"));
+        candidates.push(dir.join("bin").join("aimux.js"));
     }
     // Development layout: <repo>/src-tauri -> <repo>/bin/aimux.js
     candidates.push(
@@ -88,14 +100,22 @@ fn entry_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
 }
 
 pub fn resolve_entry(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
-    entry_candidates(resource_dir)
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .ok_or_else(|| {
-            "未找到 aimux CLI 入口（bin/aimux.js）。请先运行 npm run prepare:desktop 或设置 AIMUX_CLI_ENTRY。"
-                .to_string()
-        })
+    let candidates = entry_candidates(resource_dir);
+    if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+        return Ok(found.canonicalize().unwrap_or_else(|_| found.clone()));
+    }
+    Err(missing_entry_error(&candidates))
+}
+
+fn missing_entry_error(candidates: &[PathBuf]) -> String {
+    let checked = candidates
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("；");
+    format!(
+        "未找到 aimux CLI 入口（bin/aimux.js）。已检查：{checked}。请确认安装包资源完整，或设置 AIMUX_CLI_ENTRY。"
+    )
 }
 
 /// Extract the loopback URL from `aimux dashboard: http://127.0.0.1:<port>`.
@@ -367,5 +387,29 @@ mod tests {
         let started = Instant::now();
         assert!(!wait_until_ready(port, Duration::from_secs(5), || false));
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn resolves_staged_resources_from_executable_resource_dir() {
+        let base = std::env::temp_dir().join(format!("aimux-sidecar-entry-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let win_entry = base.join("resources").join("aimux").join("bin").join("aimux.js");
+        std::fs::create_dir_all(win_entry.parent().unwrap()).unwrap();
+        std::fs::write(&win_entry, "// entry\n").unwrap();
+
+        let resolved = resolve_entry(Some(&base)).expect("Windows resources/aimux layout must resolve");
+        assert_eq!(resolved, win_entry.canonicalize().unwrap());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reports_checked_paths_when_entry_is_missing() {
+        let missing = std::env::temp_dir().join(format!("aimux-sidecar-missing-test-{}", std::process::id()));
+        let candidates = entry_candidates(Some(&missing));
+        assert!(candidates.contains(&missing.join("resources").join("aimux").join("bin").join("aimux.js")));
+        let err = missing_entry_error(&candidates);
+        assert!(err.contains("未找到 aimux CLI 入口"));
+        assert!(err.contains("resources"));
     }
 }

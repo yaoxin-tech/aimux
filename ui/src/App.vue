@@ -289,8 +289,10 @@ onBeforeUnmount(() => {
       <div class="brand" :data-tauri-drag-region="desktop || undefined">
         <div class="brand-mark" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-            <path d="M5 7h9a5 5 0 0 1 0 10H5" stroke="white" stroke-width="2.4" stroke-linecap="round"/>
-            <path d="M5 12h11" stroke="#a5f3fc" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M6.6 8.04h6.72a3.96 3.96 0 0 1 0 7.92H6.6" stroke="white" stroke-width="2.7" stroke-linecap="round"/>
+            <path d="M5.3 12h10.1" stroke="#67e8f9" stroke-width="2.4" stroke-linecap="round"/>
+            <circle cx="12" cy="12" r="2.7" fill="#67e8f9" opacity="0.45"/>
+            <circle cx="12" cy="12" r="1.9" fill="#ecfeff"/>
           </svg>
         </div>
         <div v-if="!isCollapsed" class="brand-copy">

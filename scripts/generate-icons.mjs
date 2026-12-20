@@ -84,24 +84,76 @@ function roundedBarAlpha(x, y, cx, cy, halfW, halfH, radius, aa) {
   return 1 - smoothstep(-aa, aa, outside);
 }
 
-function roundedSquareAlpha(x, y, cx, cy, half, radius, aa) {
-  return roundedBarAlpha(x, y, cx, cy, half, half, radius, aa);
-}
-
 function mix(a, b, t) {
   return a + (b - a) * t;
 }
 
-/** Render a 4x-supersampled brand mark: indigo rounded tile + multiplex bars. */
+function mixColor(a, b, t) {
+  return [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
+/** Distance from point (px, py) to segment (ax, ay) -> (bx, by). */
+function segDist(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const wx = px - ax;
+  const wy = py - ay;
+  const len2 = vx * vx + vy * vy;
+  const t = len2 > 0 ? clamp01((wx * vx + wy * vy) / len2) : 0;
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
+/**
+ * Signed distance to the Mux loop centerline (in normalized 0..1 coordinates):
+ * an open-left U-shaped conduit with a semicircular right turn.
+ */
+function muxLoopDist(nx, ny) {
+  const leftX = 0.275;
+  const midX = 0.555;
+  const topY = 0.335;
+  const botY = 0.665;
+  const cy = 0.5;
+  const r = (botY - topY) / 2;
+  const dTop = segDist(nx, ny, leftX, topY, midX, topY);
+  const dBot = segDist(nx, ny, leftX, botY, midX, botY);
+  let dArc;
+  if (nx >= midX) {
+    dArc = Math.abs(Math.hypot(nx - midX, ny - cy) - r);
+  } else {
+    dArc = Math.min(Math.hypot(nx - midX, ny - topY), Math.hypot(nx - midX, ny - botY));
+  }
+  return Math.min(dTop, dBot, dArc);
+}
+
+/**
+ * Render a 4x-supersampled brand mark:
+ * deep-space indigo squircle tile with ambient lighting, a floating porcelain-white
+ * mux loop, and a luminous cyan signal beam piercing through its glowing core.
+ */
 export function renderIconRgba(size) {
   const ss = 4;
-  const big = size * ss;
   const acc = new Uint8ClampedArray(size * size * 4);
-  const radius = size * 0.225;
-  const aa = 0.9;
-  const topColor = [99, 102, 241];
-  const bottomColor = [49, 46, 129];
-  const cyan = [34, 211, 238];
+  const pad = size * 0.068;
+  const half = size / 2 - pad;
+  const radius = size * 0.245;
+  const aa = 0.85;
+
+  const tileTopLeft = [129, 140, 248];
+  const tileMid = [99, 102, 241];
+  const tileBottomRight = [56, 48, 148];
+  const cyanLeft = [165, 243, 252];
+  const cyanRight = [34, 211, 238];
+
+  const pipeR = 0.058;
+  const beamR = 0.05;
+  const coreR = 0.053;
+  const aaN = aa / size;
+  const coreNX = 0.5;
+  const coreNY = 0.5;
 
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
@@ -113,31 +165,70 @@ export function renderIconRgba(size) {
         for (let sx = 0; sx < ss; sx += 1) {
           const px = x + (sx + 0.5) / ss;
           const py = y + (sy + 0.5) / ss;
-          const tile = roundedSquareAlpha(px, py, size / 2, size / 2, size / 2 - 0.5, radius, aa);
+          const tile = roundedBarAlpha(px, py, size / 2, size / 2, half, half, radius, aa);
           if (tile <= 0) continue;
-          const t = (px * 0.35 + py * 0.65) / size;
-          let cr = mix(topColor[0], bottomColor[0], t);
-          let cg = mix(topColor[1], bottomColor[1], t);
-          let cb = mix(topColor[2], bottomColor[2], t);
 
-          const barH = size * 0.058;
-          const barR = barH;
-          const rows = [
-            { cy: size * 0.335, cx: size * 0.46, w: size * 0.205, accent: 0 },
-            { cy: size * 0.5, cx: size * 0.54, w: size * 0.205, accent: 1 },
-            { cy: size * 0.665, cx: size * 0.46, w: size * 0.205, accent: 0 },
-          ];
-          for (const row of rows) {
-            const alpha = roundedBarAlpha(px, py, row.cx, row.cy, row.w, barH, barR, aa);
-            if (alpha > 0) {
-              cr = mix(cr, row.accent ? cyan[0] : 255, alpha);
-              cg = mix(cg, row.accent ? cyan[1] : 255, alpha);
-              cb = mix(cb, row.accent ? cyan[2] : 255, alpha);
-            }
+          const nx = px / size;
+          const ny = py / size;
+
+          // 1. Tile base: diagonal aurora gradient + soft top-left ambient light
+          const diag = clamp01((nx * 0.42 + ny * 0.58 - 0.08) / 0.92);
+          let col = diag < 0.48
+            ? mixColor(tileTopLeft, tileMid, diag / 0.48)
+            : mixColor(tileMid, tileBottomRight, (diag - 0.48) / 0.52);
+          const glowDist = Math.hypot(nx - 0.22, ny - 0.12);
+          const sheen = Math.max(0, 1 - glowDist / 0.85) ** 2 * 0.16;
+          col = mixColor(col, [255, 255, 255], sheen);
+          const vignette = Math.max(0, Math.hypot(nx - 0.72, ny - 0.88) - 0.3) * 0.09;
+          col = mixColor(col, [24, 18, 72], clamp01(vignette));
+
+          // Crisp top inner rim light and subtle bottom inner shade
+          const edgeDist = roundedBarAlpha(px, py, size / 2, size / 2, half - size * 0.007, half - size * 0.007, radius - size * 0.007, aa);
+          const rim = clamp01(tile - edgeDist) * clamp01(1.1 - ny * 1.7) * 0.18;
+          col = mixColor(col, [255, 255, 255], rim);
+
+          // 2. Soft drop shadow cast by the floating mux loop and beam (normalized units)
+          const shadowLoop = 1 - smoothstep(pipeR * 0.6, pipeR * 1.9, muxLoopDist(nx - 0.01, ny - 0.022));
+          const beamDist = segDist(nx, ny, 0.22, 0.5, 0.64, 0.5);
+          const shadowBeam = 1 - smoothstep(beamR * 0.5, beamR * 1.7, segDist(nx - 0.006, ny - 0.018, 0.22, 0.5, 0.64, 0.5));
+          const shadow = Math.max(shadowLoop, shadowBeam) * 0.26;
+          col = mixColor(col, [20, 14, 64], shadow);
+
+          // 3. Porcelain-white mux loop conduit with cylindrical shading
+          const dLoop = muxLoopDist(nx, ny);
+          const loopAlpha = 1 - smoothstep(pipeR - aaN, pipeR + aaN, dLoop);
+          if (loopAlpha > 0) {
+            const verticalShade = clamp01((dLoop / pipeR) * 0.5 + (ny - 0.42) * 0.9);
+            const pipeCol = mixColor([255, 255, 255], [208, 218, 252], verticalShade * 0.75);
+            col = mixColor(col, pipeCol, loopAlpha);
           }
-          r += cr * tile;
-          g += cg * tile;
-          b += cb * tile;
+
+          // 4. Ambient cyan halo around the central core
+          const coreDist = Math.hypot(nx - coreNX, ny - coreNY);
+          const halo = Math.max(0, 1 - coreDist / 0.17) ** 2 * 0.42;
+          col = mixColor(col, [56, 224, 255], halo);
+
+          // 5. Luminous cyan beam piercing left-to-right through the core
+          const beamAlpha = 1 - smoothstep(beamR - aaN, beamR + aaN, beamDist);
+          if (beamAlpha > 0) {
+            const tBeam = clamp01((nx - 0.22) / 0.42);
+            const beamShade = clamp01(Math.abs(ny - 0.5) / beamR);
+            let beamCol = mixColor(cyanLeft, cyanRight, tBeam);
+            beamCol = mixColor(beamCol, [255, 255, 255], (1 - beamShade) * 0.25);
+            col = mixColor(col, beamCol, beamAlpha);
+          }
+
+          // 6. Bright core node with a soft specular highlight
+          const coreAlpha = 1 - smoothstep(coreR - aaN, coreR + aaN, coreDist);
+          if (coreAlpha > 0) {
+            const spec = Math.max(0, 1 - Math.hypot(nx - (coreNX - 0.018), ny - (coreNY - 0.018)) / (coreR * 1.1));
+            const coreCol = mixColor([103, 232, 249], [255, 255, 255], 0.35 + spec * 0.65);
+            col = mixColor(col, coreCol, coreAlpha);
+          }
+
+          r += col[0] * tile;
+          g += col[1] * tile;
+          b += col[2] * tile;
           a += tile;
         }
       }

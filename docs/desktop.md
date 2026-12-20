@@ -75,7 +75,7 @@ npm run build:desktop    # 构建 ui/dist → 暂存 Node 运行时 → 编译�
 - NSIS 安装器：`src-tauri/target/release/bundle/nsis/aimux_<version>_x64-setup.exe`
 - MSI 安装包：`src-tauri/target/release/bundle/msi/aimux_<version>_x64_en-US.msi`
 
-安装器默认采用 **currentUser** 模式（安装到当前用户目录，无需管理员提权）。在 GitHub 仓库中也可通过 `.github/workflows/desktop-build.yml` 手动触发或打 `desktop-v*` 标签构建 Windows 安装包。
+安装器默认采用 **currentUser** 模式（安装到当前用户目录，无需管理员提权），并通过 `bundle.windows.nsis.installerIcon` / `uninstallerIcon` 显式使用 `icons/icon.ico` 作为安装包与卸载程序图标（未配置时 Tauri 会回退到默认图标）。在 GitHub 仓库中也可通过 `.github/workflows/desktop-build.yml` 手动触发或打 `desktop-v*` 标签构建 Windows 安装包。
 
 ## 公网发布、下载、安装与自动升级
 
@@ -191,7 +191,7 @@ npm pkg set repository="github:<owner>/<repo>"
 ## 运行原理
 
 1. `npm run prepare:desktop` 将 `bin/`、`src/`、`plugins/`、`examples/` 与 `ui/dist/` 暂存到 `src-tauri/resources/aimux/`，并写入独立的 `"type": "module"` 的 `package.json`，确保脱离仓库目录后仍作为 ESM 运行。
-2. 桌面壳启动时先显示本地 `boot.html` 启动页，同时拉起 `node <resources>/aimux/bin/aimux.js dashboard --port 4783 --no-open`（Windows 使用 `CREATE_NO_WINDOW`，不弹黑窗）。
+2. 桌面壳启动时先显示本地 `boot.html` 启动页，同时拉起 `node <resources>/aimux/bin/aimux.js dashboard --port 4783 --no-open`（Windows 使用 `CREATE_NO_WINDOW`，不弹黑窗）。注意 Windows 上 Tauri 的 `resource_dir()` 返回 exe 所在目录，因此入口解析会依次检查 `<exe_dir>/resources/aimux/bin/aimux.js`（Windows 安装布局）、`<resource_dir>/aimux/bin/aimux.js`（macOS/Linux）及开发目录 `bin/aimux.js`。
 3. Rust 后台线程持续读取 stdout/stderr（防止管道缓冲写满阻塞服务），解析 `aimux dashboard: http://127.0.0.1:<port>` 并通过 `GET /api/health` 确认 HTTP 就绪后再导航主窗口；若 4783 已有健康的 aimux 服务则直接复用，被其他程序占用时自动回退到空闲端口。启动失败或服务进程意外退出时停留在 `boot.html` 恢复页，可一键重启、查看日志或退出，不会露出浏览器默认的 `ERR_CONNECTION_REFUSED` 页面。
 4. 界面偏好（主题、侧栏模式、密度、内容宽度、动效）与常用 UI 状态（新手引导标记、版本已读、最近命令、剪贴板忽略、托盘错误已读时间戳、接入矩阵隐藏列）通过 `get_ui_prefs` / `set_ui_prefs` 原子写入 `%APPDATA%\com.aimux.desktop\ui-prefs.json`（带字段白名单校验），避免端口变化导致 WebView `localStorage` 丢失；普通浏览器访问时自动回退到 `localStorage`。原生 DWM Mica 主题随保存的外观偏好同步切换。
 5. 全局唤起快捷键与快速启动器：在「设置 → 桌面集成 → 全局唤起快捷键」点击「更改」后录制框自动聚焦，直接按下新组合键即可保存；若组合键被系统或其他工具（如 PowerToys Run）占用，录制框会保留并显示冲突原因，按 `Esc` 或保存成功后焦点返回「更改」按钮。从快速启动器选择页面会通过 hash 路由（`#/<route>`）唤起主窗口；启动器窗口失焦后延迟复查焦点再自动隐藏，避免主窗口切换时误关。
@@ -213,4 +213,4 @@ npm pkg set repository="github:<owner>/<repo>"
 
 ## 图标
 
-`npm run icons:desktop` 使用纯 Node（`zlib`）生成多分辨率 PNG 与 Windows `.ico` 品牌图标，无需额外图像处理依赖。
+`npm run icons:desktop` 使用纯 Node（`zlib` + 4x 超采样 SDF 渲染）生成多分辨率 PNG 与 Windows `.ico` 品牌图标（深空靛紫渐变底托 + 立体白色 Mux 回环 + 青色能量核心，与应用内侧栏及启动页 Logo 一致），并同步输出 `ui/public/favicon.png`，无需额外图像处理依赖。
