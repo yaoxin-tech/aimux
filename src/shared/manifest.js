@@ -24,6 +24,7 @@ export function validateManifest(m, dir) {
   else {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(m.id || '')) problems.push('id must be kebab-case');
     if (!m.name) problems.push('name missing');
+    // 第三方插件必填；内置插件由 registry 在校验前注入 CLIENT_VERSION，无需在 plugin.json 维护
     if (!m.version) problems.push('version missing');
     // entry 在声明式插件（hooks/skills/prompts/instructions）下可省略——零代码插件
     if (!m.entry) {

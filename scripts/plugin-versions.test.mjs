@@ -12,7 +12,7 @@ import { pluginConfig } from '../src/client/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('builtin plugins are version-locked to the client in manifests and registry', () => {
+test('builtin plugins omit version in plugin.json and inherit client version in registry', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(CLIENT_VERSION, pkg.version);
 
@@ -21,12 +21,13 @@ test('builtin plugins are version-locked to the client in manifests and registry
   assert.ok(dirs.length >= 5, 'expected bundled plugins');
   for (const d of dirs) {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', d.name, 'plugin.json'), 'utf8'));
-    assert.equal(manifest.version, pkg.version, `${manifest.id} plugin.json must match client version`);
+    assert.equal('version' in manifest, false, `${d.name}/plugin.json must not duplicate the client version`);
   }
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-lockstep-'));
   try {
     const registry = new Registry(home);
+    assert.deepEqual(registry.invalid, [], 'builtin manifests without version must pass validation');
     const builtins = registry.list().filter((p) => p.source === 'builtin');
     assert.equal(builtins.length, dirs.length);
     for (const p of builtins) assert.equal(p.version, pkg.version);

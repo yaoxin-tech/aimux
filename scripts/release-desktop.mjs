@@ -6,7 +6,7 @@
  *   node scripts/release-desktop.mjs [patch|minor|major|x.y.z] [--yes] [--dry-run]
  *   - Keeps the current package.json version by default; bumps ONLY when an
  *     explicit bump spec (patch / minor / major / x.y.z) is given.
- *   - Built-in plugins sync via `npm version` when bumping.
+ *   - Built-in plugins inherit the client version at runtime (no per-plugin version field).
  *   - Commits any pending repository/version update, tags `desktop-v<version>`, pushes branch + tag.
  *   - `.github/workflows/desktop-build.yml` then builds MSI/EXE + desktop-manifest.json.
  *
@@ -105,8 +105,8 @@ export function printReleaseUsage() {
     '  release-desktop.cmd --local [patch|minor|major | --tag desktop-vX.Y.Z] [--skip-tests] [--base-url <https-url>]',
     '',
     '说明：',
-    '  默认保持当前版本号不变；只有显式指定 patch / minor / major / x.y.z 才会递增版本，',
-    '  递增时内置插件版本自动同步，随后提交版本变更、打 desktop-v* 标签并推送，',
+    '  默认保持当前版本号不变；只有显式指定 patch / minor / major / x.y.z 才会递增根 package.json 版本，',
+    '  随后提交版本变更、打 desktop-v* 标签并推送（内置插件运行时自动继承客户端版本，无需单独维护），',
     '  由 GitHub Actions 自动构建 MSI/EXE 与更新清单并发布 Release，无需本地编译 Rust。',
     '  --branch：指定用于发布的分支（与当前分支不同时，工作区干净会自动切换过去）。',
     '  --tag   ：使用已有标签——云端模式下推送本地标签（本地/远程同名标签已存在时强制覆盖）；',
@@ -313,7 +313,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     process.stdout.write(`  [提示] 当前发布分支为 ${branch}（非 main/master 主分支），将按你的选择从该分支发布。\n`);
   }
   process.stdout.write(`  [ok] 标签：${tag}${opts.tag ? '（使用已有标签）' : ''}\n`);
-  process.stdout.write(`  [ok] 版本：${willBump ? `v${currentVersion} → v${targetVersion}（内置插件自动同步）` : `v${targetVersion}（保持当前版本不变）`}\n`);
+  process.stdout.write(`  [ok] 版本：${willBump ? `v${currentVersion} → v${targetVersion}` : `v${targetVersion}（保持当前版本不变）`}\n`);
   if (!opts.local && (hasLocalTag || hasRemoteTag)) {
     const where = [hasLocalTag && '本地', hasRemoteTag && '远程'].filter(Boolean).join('、');
     process.stdout.write(`  [提示] 标签 ${tag} 已存在于${where}，发布时将覆盖为当前提交。\n`);
@@ -350,10 +350,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     process.stdout.write(`[ok] 已将 GitHub 仓库写入 package.json：github:${remoteRepo}\n`);
   }
 
-  // 3. Bump version only when explicitly requested (npm `version` lifecycle auto-syncs built-in plugins).
+  // 3. Bump version only when explicitly requested (root package.json is the single version source).
   if (willBump) {
     runIn('npm', ['version', targetVersion, '--no-git-tag-version', '--allow-same-version=false']);
-    process.stdout.write(`[ok] 版本已更新至 v${targetVersion}，内置插件版本已同步\n`);
+    process.stdout.write(`[ok] 版本已更新至 v${targetVersion}\n`);
   }
 
   if (opts.local) {

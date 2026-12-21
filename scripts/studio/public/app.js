@@ -69,7 +69,7 @@
     if (currentSpec === 'keep') {
       el.textContent = 'v' + overview.version + '（保持当前版本，不修改版本号）';
     } else {
-      el.textContent = 'v' + overview.version + ' → v' + bumpVersion(overview.version, currentSpec) + '（内置插件自动同步）';
+      el.textContent = 'v' + overview.version + ' → v' + bumpVersion(overview.version, currentSpec);
     }
   }
 
@@ -557,7 +557,7 @@
           ' 到 ' + repo + '。如果本地或远程已存在同名标签，将自动覆盖为当前提交（版本号不变），并重新触发 GitHub Actions 构建。';
       } else {
         body = '将自动把 package.json 从 v' + current + ' 升至 v' + next +
-          '、同步全部内置插件版本、创建 release 提交并推送标签 desktop-v' + next + ' 到 ' + repo +
+          '、创建 release 提交并推送标签 desktop-v' + next + ' 到 ' + repo +
           '。推送后由 GitHub Actions 自动构建安装包与更新清单，已安装用户可在「维护」页检查升级。';
       }
       if (targetBranch) body = '发布分支：' + targetBranch + '。\n' + body;

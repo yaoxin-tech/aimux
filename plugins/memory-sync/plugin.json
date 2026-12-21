@@ -1,7 +1,6 @@
 {
   "id": "memory-sync",
   "name": "记忆同步",
-  "version": "0.1.2",
   "engines": {
     "aimux": ">=0.1.0"
   },

@@ -120,7 +120,7 @@ export const HELP_SECTIONS: HelpSection[] = [
   {
     id: 'plugins',
     title: '内置插件',
-    summary: '7 个内置插件与客户端 Lockstep 同版本，安装后独立运行',
+    summary: '7 个内置插件随客户端同包发布（共用客户端版本），安装后独立运行',
     icon: 'plugins',
     keywords: ['内置插件', 'token-saver', 'model-switch', 'session-log', 'memory-sync', 'prompt-polish', 'permission-gate', 'flow-runner'],
     groups: [

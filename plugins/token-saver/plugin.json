@@ -1,7 +1,6 @@
 {
   "id": "token-saver",
   "name": "Token Saver",
-  "version": "0.1.2",
   "engines": {
     "aimux": ">=0.1.0"
   },

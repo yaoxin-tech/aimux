@@ -82,7 +82,7 @@ test('release CLI refuses an initialized repo with zero commits using actionable
   assert.doesNotMatch(res.stderr, /ambiguous argument 'HEAD'/);
 });
 
-test('one-command release bumps patch, syncs plugins, commits, tags and pushes in an isolated repo', (t) => {
+test('one-command release bumps patch, commits, tags and pushes in an isolated repo', (t) => {
   if (spawnSync('git', ['--version']).status !== 0) {
     t.skip('git is not installed');
     return;
@@ -97,7 +97,7 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
   fs.mkdirSync(path.join(repo, 'src', 'client', 'lib'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'plugins', 'demo'), { recursive: true });
 
-  for (const file of ['release-desktop.mjs', 'desktop.mjs', 'sync-plugin-versions.mjs']) {
+  for (const file of ['release-desktop.mjs', 'desktop.mjs']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', file), path.join(repo, 'scripts', file));
   }
   for (const file of ['desktopUpdate.js', 'semver.js']) {
@@ -107,9 +107,8 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
     name: 'aimux',
     version: '0.1.0',
     type: 'module',
-    scripts: { version: 'node scripts/sync-plugin-versions.mjs' },
   }, null, 2));
-  fs.writeFileSync(path.join(repo, 'plugins', 'demo', 'plugin.json'), JSON.stringify({ id: 'demo', version: '0.0.9' }, null, 2));
+  fs.writeFileSync(path.join(repo, 'plugins', 'demo', 'plugin.json'), JSON.stringify({ id: 'demo' }, null, 2));
 
   git(repo, ['init']);
   git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
@@ -152,13 +151,13 @@ test('one-command release bumps patch, syncs plugins, commits, tags and pushes i
   assert.notEqual(overwrittenTagCommit, firstTagCommit);
   assert.equal(overwrittenTagCommit, git(repo, ['rev-parse', 'HEAD']));
 
-  // Explicit bump spec increments once and syncs built-in plugins.
+  // Explicit bump spec increments root package.json only and leaves builtin plugin.json untouched.
   const release = spawnSync(process.execPath, ['scripts/release-desktop.mjs', 'patch', '--yes'], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(release.status, 0, release.stderr);
   const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
   const plugin = JSON.parse(fs.readFileSync(path.join(repo, 'plugins', 'demo', 'plugin.json'), 'utf8'));
   assert.equal(pkg.version, '0.1.1');
-  assert.equal(plugin.version, '0.1.1');
+  assert.equal(plugin.version, undefined, 'builtin plugin.json must stay version-free');
   assert.equal(git(repo, ['log', '-1', '--pretty=%s']), 'chore(release): desktop v0.1.1');
   assert.equal(git(repo, ['status', '--porcelain']), '');
   assert.match(git(remote, ['tag']), /desktop-v0\.1\.1/);

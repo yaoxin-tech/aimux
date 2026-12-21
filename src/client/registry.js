@@ -2,7 +2,8 @@
  * Plugin registry.
  *
  * A plugin is a directory with:
- *   plugin.json   {id, name, version, description, entry, capabilities?}
+ *   plugin.json   {id, name, version?, description, entry, capabilities?}
+ *                 (built-ins omit version — it is injected from CLIENT_VERSION)
  *   <entry>.js    default-exporting the plugin module (see docs/plugin-sdk.md)
  *
  * Sources (later wins on id collision):
@@ -31,10 +32,10 @@ function scanDir(dir, source) {
     if (!fs.existsSync(mfile)) continue;
     try {
       const manifest = JSON.parse(fs.readFileSync(mfile, 'utf8'));
+      // 内置插件随客户端同包发布、不可独立回滚：plugin.json 无需维护 version，
+      // 在校验前直接注入客户端版本，始终以根 package.json 为唯一版本源。
+      if (source === 'builtin') manifest.version = CLIENT_VERSION;
       const problems = validateManifest(manifest, pdir);
-      // 内置插件随客户端同包发布、不可独立回滚：版本始终与客户端锁定，
-      // 即使开发期改了代码忘改 plugin.json，运行时也不会显示旧版本。
-      if (source === 'builtin' && !problems.length) manifest.version = CLIENT_VERSION;
       found.push({ dir: pdir, manifest, source, problems });
     } catch (err) {
       found.push({ dir: pdir, manifest: { id: e.name, name: e.name }, source, problems: [`invalid plugin.json: ${err.message}`] });
