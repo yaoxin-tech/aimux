@@ -1,7 +1,7 @@
 {
   "id": "permission-gate",
   "name": "Permission Gate 权限门禁",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "engines": {
     "aimux": ">=0.1.0"
   },
