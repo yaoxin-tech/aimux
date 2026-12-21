@@ -57,6 +57,13 @@ const safeModeRestoreOpen = ref(false);
 const retentionConfirmOpen = ref(false);
 
 const { hostLabel } = useHostLabels();
+const isDesktopInstall = computed(() => settings.value?.updates.installMethod === 'desktop');
+const desktopInstallerLabel = computed(() => (updateState.desktop.installerKind === 'msi' ? 'MSI' : 'NSIS'));
+const desktopSourceLabel = computed(() => {
+  const url = updateState.desktop.manifestUrl;
+  if (!url || /github\.com/i.test(url)) return 'GitHub Releases';
+  return '自定义更新源';
+});
 const hostOptions = computed(() => Array.from(new Set(backups.value.map((b) => b.host))).sort());
 const updatablePlugins = computed(() => (settings.value?.plugins || []).filter((p) => p.source !== 'builtin'));
 const savedRetentionDays = computed(() => settings.value?.logs?.retentionDays ?? 7);
@@ -375,7 +382,8 @@ onBeforeUnmount(() => {
       <div class="group-head">
         <div>
           <h2>版本更新</h2>
-          <p class="group-desc">当前版本 v{{ settings.meta.version }} · 通道 {{ settings.updates.channel }} · {{ settings.updates.registryUrl }}</p>
+          <p v-if="isDesktopInstall" class="group-desc">当前版本 v{{ settings.meta.version }} · Windows 桌面版 · {{ desktopSourceLabel }} 更新</p>
+          <p v-else class="group-desc">当前版本 v{{ settings.meta.version }} · 通道 {{ settings.updates.channel }} · {{ settings.updates.registryUrl }}</p>
         </div>
         <div class="row-actions">
           <AppBadge v-if="settings.updates.latest || updateState.desktop.hasUpdate" tone="info">
@@ -389,7 +397,7 @@ onBeforeUnmount(() => {
       </p>
       <p v-else class="check-meta">正在后台检查更新…</p>
       <div class="kv-list">
-        <div class="kv">
+        <div v-if="!isDesktopInstall" class="kv">
           <div>
             <strong>客户端更新</strong>
             <small v-if="settings.updates.notes.length">更新要点：{{ settings.updates.notes.join('；') }}</small>
@@ -400,14 +408,18 @@ onBeforeUnmount(() => {
             <AppButton v-if="settings.updates.latest && settings.updates.canRun" size="sm" variant="primary" @click="updateConfirmOpen = true">更新客户端</AppButton>
           </div>
         </div>
-        <div v-if="desktop" class="kv">
+        <div v-if="desktop || isDesktopInstall" class="kv">
           <div>
-            <strong>桌面安装包（MSI）</strong>
-            <small v-if="!updateState.desktop.checked">检查更新后可获取带 SHA256 校验的 Windows 安装包；升级保留全部插件与数据。</small>
-            <small v-else-if="!updateState.desktop.configured">未配置桌面更新清单（<code class="mono">updates.desktopManifestUrl</code> / <code class="mono">AIMUX_DESKTOP_MANIFEST_URL</code>），可前往发布页手动下载 MSI。</small>
+            <strong>桌面安装包（{{ desktopInstallerLabel }}）</strong>
+            <small v-if="!updateState.desktop.checked">
+              将从 {{ desktopSourceLabel }} 检查最新版本，并自动匹配当前安装方式（NSIS / MSI）下载校验；升级保留全部插件与数据。
+            </small>
+            <small v-else-if="!updateState.desktop.configured">
+              未配置桌面更新清单。默认根据 <code class="mono">package.json</code> 的 GitHub 仓库自动推导，也可通过 <code class="mono">updates.desktopManifestUrl</code> 或 <code class="mono">AIMUX_DESKTOP_MANIFEST_URL</code> 指定。
+            </small>
             <small v-else-if="updateState.desktop.error">更新源暂不可达：{{ updateState.desktop.error }}。已安装插件不受影响。</small>
             <small v-else-if="updateState.desktop.hasUpdate">
-              发现新版本 v{{ updateState.desktop.latest }}<template v-if="updateState.desktop.notes.length">：{{ updateState.desktop.notes.join('；') }}</template>
+              发现新版本 v{{ updateState.desktop.latest }}（{{ desktopInstallerLabel }} 安装包，与当前安装方式匹配）<template v-if="updateState.desktop.notes.length">：{{ updateState.desktop.notes.join('；') }}</template>
             </small>
             <small v-else>桌面客户端已是最新版本（v{{ settings.meta.version }}）。</small>
           </div>
@@ -420,7 +432,7 @@ onBeforeUnmount(() => {
                 :loading="msiBusy"
                 @click="desktopUpdateConfirmOpen = true; msiError = ''"
               >下载并安装 v{{ updateState.desktop.latest }}</AppButton>
-              <AppButton v-if="updateState.desktop.msiUrl" size="sm" @click="copyText(updateState.desktop.msiUrl)">复制下载链接</AppButton>
+              <AppButton v-if="updateState.desktop.installerUrl" size="sm" @click="copyText(updateState.desktop.installerUrl)">复制下载链接</AppButton>
             </template>
             <AppButton
               v-else-if="updateState.desktop.checked && !updateState.desktop.configured"
@@ -567,10 +579,10 @@ onBeforeUnmount(() => {
     <div v-if="downloadedInstallerPath" class="msi-fallback">
       <code class="mono msi-path">{{ downloadedInstallerPath }}</code>
       <div class="row-actions">
-        <AppButton size="sm" variant="primary" @click="revealDesktopFile(downloadedInstallerPath)">
+        <AppButton v-if="desktop" size="sm" variant="primary" @click="revealDesktopFile(downloadedInstallerPath)">
           <AppIcon name="folder" :size="13" />打开所在文件夹
         </AppButton>
-        <AppButton size="sm" @click="copyText(downloadedInstallerPath)">复制安装包路径</AppButton>
+        <AppButton size="sm" :variant="desktop ? 'secondary' : 'primary'" @click="copyText(downloadedInstallerPath)">复制安装包路径</AppButton>
       </div>
     </div>
     <template #footer>

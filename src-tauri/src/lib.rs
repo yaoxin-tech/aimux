@@ -867,20 +867,12 @@ fn aimux_home() -> PathBuf {
         .join(".aimux")
 }
 
-/// Launch a previously SHA256-verified MSI downloaded by the dashboard server.
-/// Only accepts `aimux_*.msi` directly inside `$AIMUX_HOME/updates`, then exits
-/// so the Windows Installer can replace the running binary cleanly.
-#[tauri::command]
-fn open_desktop_installer(app: AppHandle, path: String) -> Result<(), String> {
-    let candidate = PathBuf::from(path.trim());
-    if !candidate
-        .extension()
-        .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("msi"))
-        .unwrap_or(false)
-    {
-        return Err("仅允许打开 .msi 安装包".to_string());
-    }
-    let updates_dir = aimux_home().join("updates");
+/// Validate that a downloaded update installer is an `aimux_*.msi` or
+/// `aimux_*-setup.exe` directly inside `$AIMUX_HOME/updates`. Returns the
+/// canonical path and whether it is an MSI (vs. an NSIS executable).
+fn validate_update_installer_in(raw: &str, home: &Path) -> Result<(PathBuf, bool), String> {
+    let candidate = PathBuf::from(raw.trim());
+    let updates_dir = home.join("updates");
     let canonical_dir = updates_dir
         .canonicalize()
         .map_err(|_| "尚未下载更新安装包".to_string())?;
@@ -894,17 +886,42 @@ fn open_desktop_installer(app: AppHandle, path: String) -> Result<(), String> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if !file_name.starts_with("aimux_") {
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.starts_with("aimux_") {
         return Err("非法的安装包文件名".to_string());
     }
+    let is_msi = lower.ends_with(".msi");
+    let is_nsis = lower.ends_with("-setup.exe");
+    if !is_msi && !is_nsis {
+        return Err("仅允许打开 aimux 的 .msi 或 -setup.exe 安装包".to_string());
+    }
+    Ok((canonical_file, is_msi))
+}
+
+fn validate_update_installer(raw: &str) -> Result<(PathBuf, bool), String> {
+    validate_update_installer_in(raw, &aimux_home())
+}
+
+/// Launch a previously SHA256-verified NSIS (.exe) or MSI installer downloaded
+/// by the dashboard server, then exit so the installer can replace the running
+/// binary cleanly.
+#[tauri::command]
+fn open_desktop_installer(app: AppHandle, path: String) -> Result<(), String> {
+    let (canonical_file, is_msi) = validate_update_installer(&path)?;
     if let Some(window) = app.get_webview_window("main") {
         window_state::capture_and_save(&window, true);
     }
-    Command::new("msiexec.exe")
-        .arg("/i")
-        .arg(&canonical_file)
-        .spawn()
-        .map_err(|err| format!("无法启动 Windows 安装程序：{err}"))?;
+    if is_msi {
+        Command::new("msiexec.exe")
+            .arg("/i")
+            .arg(&canonical_file)
+            .spawn()
+            .map_err(|err| format!("无法启动 Windows 安装程序：{err}"))?;
+    } else {
+        Command::new(&canonical_file)
+            .spawn()
+            .map_err(|err| format!("无法启动 NSIS 安装程序：{err}"))?;
+    }
     let handle = app.clone();
     thread::spawn(move || {
         thread::sleep(std::time::Duration::from_millis(400));
@@ -1420,6 +1437,43 @@ mod acl_tests {
             });
             assert!(!matches_evil, "{command} must not be reachable from external origins");
         }
+    }
+}
+
+#[cfg(test)]
+mod update_installer_tests {
+    use super::validate_update_installer_in;
+    use std::fs;
+
+    #[test]
+    fn accepts_verified_nsis_and_msi_inside_updates_dir_only() {
+        let base = std::env::temp_dir().join(format!("aimux-installer-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let updates = home.join("updates");
+        fs::create_dir_all(&updates).unwrap();
+
+        let nsis = updates.join("aimux_0.2.0_x64-setup.exe");
+        let msi = updates.join("aimux_0.2.0_x64.msi");
+        let evil_exe = updates.join("aimux_evil.exe");
+        let outside = base.join("aimux_0.2.0_x64-setup.exe");
+        fs::write(&nsis, b"MZ").unwrap();
+        fs::write(&msi, b"MZ").unwrap();
+        fs::write(&evil_exe, b"MZ").unwrap();
+        fs::write(&outside, b"MZ").unwrap();
+
+        let (p1, is_msi1) = validate_update_installer_in(nsis.to_str().unwrap(), &home).unwrap();
+        assert!(p1.ends_with("aimux_0.2.0_x64-setup.exe"));
+        assert!(!is_msi1);
+
+        let (p2, is_msi2) = validate_update_installer_in(msi.to_str().unwrap(), &home).unwrap();
+        assert!(p2.ends_with("aimux_0.2.0_x64.msi"));
+        assert!(is_msi2);
+
+        assert!(validate_update_installer_in(evil_exe.to_str().unwrap(), &home).is_err());
+        assert!(validate_update_installer_in(outside.to_str().unwrap(), &home).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
 

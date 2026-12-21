@@ -258,9 +258,13 @@ pub fn spawn_dashboard(entry: &Path, port: u16) -> Result<(Child, ReadyReceiver)
         .arg("--port")
         .arg(port.to_string())
         .arg("--no-open")
+        .env("AIMUX_DESKTOP_SHELL", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Ok(exe) = env::current_exe() {
+        cmd.env("AIMUX_DESKTOP_EXE", exe);
+    }
 
     // Never flash a console window when the desktop shell starts Node on Windows.
     #[cfg(windows)]

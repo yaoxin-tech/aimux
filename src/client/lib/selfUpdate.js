@@ -28,14 +28,25 @@ export function updateSourceOf(clientConfig) {
   return { base, tag };
 }
 
-/** npm 全局安装（代码在 node_modules 里）才能用 npm 更新；源码目录运行只能 git pull。 */
-export function installMethodOf() {
-  return /node_modules/i.test(fileURLToPath(import.meta.url)) ? 'npm' : 'source';
+/**
+ * 运行形态识别：
+ * - `desktop`：Tauri 桌面安装版（由桌面壳注入 AIMUX_DESKTOP_SHELL=1，或代码位于
+ *   `<install>/resources/aimux/` 下），通过 GitHub Releases / 桌面安装包升级；
+ * - `npm`：npm 全局安装（代码在 node_modules 里），可用 `npm i -g` 自我更新；
+ * - `source`：源码目录运行，只能用 git pull 更新。
+ */
+export function installMethodOf(env = process.env, moduleUrl = import.meta.url) {
+  if (String(env?.AIMUX_DESKTOP_SHELL || '').trim() === '1') return 'desktop';
+  const filePath = fileURLToPath(moduleUrl);
+  if (/node_modules/i.test(filePath)) return 'npm';
+  if (/[\\/]resources[\\/]aimux[\\/]/i.test(filePath)) return 'desktop';
+  return 'source';
 }
 
-/** 与检查源、安装方式一致的更新命令提示。 */
-export function selfUpdateCommand(clientConfig) {
-  if (installMethodOf() !== 'npm') return 'git pull（源码目录运行）';
+/** 与检查源、安装方式一致的更新命令提示（桌面安装版不走 CLI 命令更新）。 */
+export function selfUpdateCommand(clientConfig, method = installMethodOf()) {
+  if (method === 'desktop') return '';
+  if (method !== 'npm') return 'git pull（源码目录运行）';
   const { base, tag } = updateSourceOf(clientConfig);
   if (tag !== 'latest') return `npm i -g aimux@${tag}`;
   return base && base !== DEFAULT_REGISTRY ? `npm i -g aimux --registry=${base}` : 'npm i -g aimux';

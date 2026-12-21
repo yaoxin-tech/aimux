@@ -46,17 +46,19 @@ import {
   CLIENT_VERSION, updateSourceOf, installMethodOf,
   fetchLatestVersion, fetchReleaseNotes, runNpmUpdate, isNewer,
 } from '../lib/selfUpdate.js';
-import { desktopManifestUrlOf, fetchDesktopRelease, downloadVerifiedMsi } from '../lib/desktopUpdate.js';
+import { desktopManifestUrlOf, fetchDesktopRelease, downloadVerifiedInstaller, detectDesktopInstallerKind } from '../lib/desktopUpdate.js';
 
 /**
  * Self-update check: poll the configured npm registry for the latest published
  * aimux version on the configured dist-tag channel, cached for 6h. Fully
  * offline-tolerant — any failure just means no update hint this run. 公共源
  * 顺带抓 CHANGELOG 要点（私有 registry 无统一文件服务约定，跳过说明）。
+ * 桌面安装版不走 npm 通道，统一由 /api/desktop/update-check 检查安装包更新。
  */
 const selfUpdate = { checkedAt: 0, latest: null, notes: [] };
-const desktopUpdateCache = { checkedAt: 0, result: null };
+const desktopUpdateCache = { checkedAt: 0, prefer: '', result: null };
 function pollSelfUpdate(clientConfig) {
+  if (installMethodOf() === 'desktop') return;
   if (Date.now() - selfUpdate.checkedAt < 6 * 3600 * 1000) return;
   selfUpdate.checkedAt = Date.now();
   const { base, tag } = updateSourceOf(clientConfig);
@@ -530,8 +532,12 @@ export function startDashboard({ clientConfig, store, registry, db, port, open, 
       }
 
       // POST /api/self-update — 客户端本体自更新（npm 全局安装形态才可自我更新；
-      // 源码目录运行只能 git pull）。npm 安装可能要 1-2 分钟，路由同步等结果。
+      // 桌面安装版走安装包更新，源码目录运行只能 git pull）。npm 安装可能要 1-2 分钟，路由同步等结果。
       if (req.method === 'POST' && url.pathname === '/api/self-update') {
+        if (installMethodOf() === 'desktop') {
+          send(res, 200, JSON.stringify({ ok: false, error: '当前为 Windows 桌面安装版——请使用下方「桌面安装包」下载并安装更新' }));
+          return;
+        }
         if (installMethodOf() !== 'npm') {
           send(res, 200, JSON.stringify({ ok: false, error: '当前从源码目录运行——请用 git pull 更新源码' }));
           return;
@@ -550,41 +556,46 @@ export function startDashboard({ clientConfig, store, registry, db, port, open, 
         return;
       }
 
-      // GET /api/desktop/update-check — 可选的 MSI 发布清单检查（updates.desktopManifestUrl）。
-      // 未配置时返回中性 configured:false，不臆造更新服务器。
+      // GET /api/desktop/update-check — 桌面安装包更新检查（默认按 package.json
+      // repository 推导 GitHub Releases 清单，也可用 updates.desktopManifestUrl 覆盖）。
+      // 自动识别当前安装形态（NSIS .exe / MSI .msi），优先下发同类型安装包。
       if (req.method === 'GET' && url.pathname === '/api/desktop/update-check') {
         const manifestUrl = desktopManifestUrlOf(clientConfig);
         if (!manifestUrl) {
           send(res, 200, JSON.stringify({ ok: true, configured: false, hasUpdate: false, currentVersion: CLIENT_VERSION }));
           return;
         }
+        const prefer = detectDesktopInstallerKind();
         const force = url.searchParams.get('refresh') === '1';
-        if (force || !desktopUpdateCache.result || Date.now() - desktopUpdateCache.checkedAt > 10 * 60 * 1000) {
-          desktopUpdateCache.result = await fetchDesktopRelease({ url: manifestUrl, currentVersion: CLIENT_VERSION });
+        if (force || !desktopUpdateCache.result || desktopUpdateCache.prefer !== prefer || Date.now() - desktopUpdateCache.checkedAt > 10 * 60 * 1000) {
+          desktopUpdateCache.result = await fetchDesktopRelease({ url: manifestUrl, currentVersion: CLIENT_VERSION, prefer });
           desktopUpdateCache.checkedAt = Date.now();
+          desktopUpdateCache.prefer = prefer;
         }
-        send(res, 200, JSON.stringify({ ok: true, currentVersion: CLIENT_VERSION, ...desktopUpdateCache.result }));
+        send(res, 200, JSON.stringify({ ok: true, currentVersion: CLIENT_VERSION, manifestUrl, ...desktopUpdateCache.result }));
         return;
       }
 
-      // POST /api/desktop/update-download — 仅允许下载刚刚经清单检查返回的受信 MSI 地址，
-      // 边下边算 SHA256，校验通过才落盘为 .msi；绝不自动执行。
+      // POST /api/desktop/update-download — 仅允许下载刚刚经清单检查返回的受信安装包地址，
+      // 边下边算 SHA256，校验通过才落盘为 .exe / .msi；绝不自动执行。
       if (req.method === 'POST' && url.pathname === '/api/desktop/update-download') {
         const cached = desktopUpdateCache.result;
-        if (!cached?.ok || !cached.downloadable || !cached.msiUrl || !cached.msiSha256) {
+        if (!cached?.ok || !cached.downloadable || !cached.installerUrl || !cached.installerSha256) {
           send(res, 200, JSON.stringify({ ok: false, error: '当前没有可校验下载的桌面安装包，请先检查更新' }));
           return;
         }
-        logEvent(store.home, 'info', 'update', `开始下载桌面安装包 v${cached.latest}（SHA256 校验）`);
+        const kindLabel = cached.installerKind === 'msi' ? 'MSI' : 'NSIS';
+        logEvent(store.home, 'info', 'update', `开始下载桌面安装包 v${cached.latest}（${kindLabel} · SHA256 校验）`);
         const destDir = path.join(store.home, 'updates');
-        let r = await downloadVerifiedMsi({ url: cached.msiUrl, sha256: cached.msiSha256, version: cached.latest, destDir });
+        const downloadOpts = { url: cached.installerUrl, sha256: cached.installerSha256, version: cached.latest, kind: cached.installerKind, destDir };
+        let r = await downloadVerifiedInstaller(downloadOpts);
         if (!r.ok && r.redirect) {
-          r = await downloadVerifiedMsi({ url: r.redirect, sha256: cached.msiSha256, version: cached.latest, destDir });
+          r = await downloadVerifiedInstaller({ ...downloadOpts, url: r.redirect });
         }
         logEvent(store.home, r.ok ? 'info' : 'error', 'update', r.ok
           ? `桌面安装包已下载并通过 SHA256 校验：${r.file}`
           : `桌面安装包下载失败：${r.error}`);
-        send(res, 200, JSON.stringify(r.ok ? { ok: true, file: r.file, version: cached.latest, size: r.size } : r));
+        send(res, 200, JSON.stringify(r.ok ? { ok: true, file: r.file, version: cached.latest, size: r.size, installerKind: cached.installerKind } : r));
         return;
       }
 

@@ -148,6 +148,7 @@ test('staged desktop resources run as standalone ESM and serve the SPA', async (
   const pkg = JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8'));
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.devDependencies, undefined);
+  assert.equal(pkg.repository, 'github:yaoxin-tech/aimux', 'staged runtime package.json must keep repository for default update manifest URL');
   assert.ok(fs.existsSync(path.join(target, 'plugins', 'token-saver', 'plugin.json')));
   assert.ok(fs.existsSync(path.join(target, 'ui', 'dist', 'index.html')));
   assert.ok(fs.existsSync(path.join(target, 'ui', 'dist', 'boot.html')));

@@ -7,9 +7,10 @@ import { normalizeRetentionDays } from '../log.js';
  * Read-only settings/profile view model for the Vue dashboard. It only reads
  * in-memory config + local profile files; it never polls, installs, or writes.
  */
-export function buildDashboardSettings({ store, clientConfig, port, projectDir, registry, db, selfUpdate = {} }) {
+export function buildDashboardSettings({ store, clientConfig, port, projectDir, registry, db, selfUpdate = {}, installMethod = installMethodOf() }) {
+  const isDesktop = installMethod === 'desktop';
   const src = updateSourceOf(clientConfig);
-  const hasUpdate = Boolean(selfUpdate.latest && isNewer(selfUpdate.latest, CLIENT_VERSION));
+  const hasUpdate = !isDesktop && Boolean(selfUpdate.latest && isNewer(selfUpdate.latest, CLIENT_VERSION));
   const records = db?.list?.() || [];
   return {
     ok: true,
@@ -28,14 +29,15 @@ export function buildDashboardSettings({ store, clientConfig, port, projectDir, 
       openOnStart: clientConfig.dashboard?.openOnStart !== false,
     },
     updates: {
-      registryUrl: src.base,
-      channel: src.tag,
+      installMethod,
+      registryUrl: isDesktop ? '' : src.base,
+      channel: isDesktop ? '' : src.tag,
       officialRepo: clientConfig.updates?.officialRepo || '',
       pluginsAutoUpdate: Array.isArray(clientConfig.updates?.pluginsAutoUpdate) ? clientConfig.updates.pluginsAutoUpdate : [],
       latest: hasUpdate ? selfUpdate.latest : null,
       notes: hasUpdate && Array.isArray(selfUpdate.notes) ? selfUpdate.notes : [],
-      canRun: installMethodOf() === 'npm',
-      command: selfUpdateCommand(clientConfig),
+      canRun: installMethod === 'npm',
+      command: selfUpdateCommand(clientConfig, installMethod),
     },
     plugins: registry.list().map((p) => ({ id: p.id, name: p.name || p.id, source: p.source || 'user' })),
     profiles: listNamedProfiles(store.home),

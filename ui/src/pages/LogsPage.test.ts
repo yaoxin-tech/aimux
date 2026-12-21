@@ -153,11 +153,21 @@ describe('LogsPage', () => {
     expect(wrapper.text()).toContain('服务端筛选');
     expect(wrapper.text()).toContain('仅筛选已加载的 4 条');
 
+    // Toolbar groups server-side filters, loaded-range filter and view actions without mixing them.
+    const serverFilters = wrapper.find('.server-filters');
+    expect(serverFilters.find('select[aria-label="日志级别"]').exists()).toBe(true);
+    expect(serverFilters.find('select[aria-label="日志来源"]').exists()).toBe(true);
+    expect(serverFilters.find('.search-box input[aria-label="搜索日志"]').exists()).toBe(true);
+    expect(wrapper.find('.loaded-filters select[aria-label="时间范围"]').exists()).toBe(true);
+    expect(wrapper.find('.toolbar-actions button[aria-label="刷新日志"]').exists()).toBe(true);
+    expect(wrapper.find('.toolbar-actions .view-toggles').exists()).toBe(true);
+
     vi.mocked(dashboardApi.logs).mockClear();
     await wrapper.find('select[aria-label="时间范围"]').setValue('all');
     await flushPromises();
     // Time range only narrows the already-loaded rows.
     expect(dashboardApi.logs).not.toHaveBeenCalled();
+    expect(wrapper.find('.loaded-scope-hint').exists()).toBe(false);
 
     await wrapper.find('select[aria-label="日志级别"]').setValue('hook');
     await flushPromises();

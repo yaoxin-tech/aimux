@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import {
   desktopManifestUrlOf,
   defaultDesktopManifestUrl,
@@ -12,6 +13,8 @@ import {
   fetchDesktopRelease,
   parseDesktopManifest,
   downloadVerifiedMsi,
+  downloadVerifiedInstaller,
+  detectDesktopInstallerKind,
 } from './desktopUpdate.js';
 
 const MSI_BYTES = Buffer.from('MZ fake msi payload for sha256 verification');
@@ -106,4 +109,89 @@ test('fetches manifest over loopback and downloads MSI only when SHA256 matches'
   assert.match(bad.error, /SHA256/);
   assert.equal(fs.existsSync(path.join(dir, 'aimux_9.9.8_x64.msi')), false);
   assert.equal(fs.existsSync(path.join(dir, 'aimux_9.9.8_x64.msi.part')), false);
+});
+
+test('parses NSIS + MSI manifests by install preference and downloads verified NSIS setup.exe', async (t) => {
+  const exeBytes = Buffer.from('MZ fake nsis setup payload');
+  const sha256 = crypto.createHash('sha256').update(exeBytes).digest('hex');
+  const base = await withServer(t, (req, res) => {
+    if (req.url === '/aimux-setup.exe') {
+      res.setHeader('content-length', String(exeBytes.length));
+      res.end(exeBytes);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+
+  const manifest = JSON.stringify({
+    version: '9.9.9',
+    notes: ['桌面更新'],
+    nsis: { url: `${base}/aimux-setup.exe`, sha256, size: exeBytes.length },
+    msi: { url: `${base}/aimux.msi`, sha256: 'b'.repeat(64), size: 100 },
+  });
+  const nsis = parseDesktopManifest(Buffer.from(manifest), '0.6.0', { prefer: 'nsis' });
+  assert.equal(nsis.installerKind, 'nsis');
+  assert.equal(nsis.installerUrl, `${base}/aimux-setup.exe`);
+  assert.equal(nsis.downloadable, true);
+
+  // MSI-installed client prefers MSI when both exist.
+  const msi = parseDesktopManifest(Buffer.from(manifest), '0.6.0', { prefer: 'msi' });
+  assert.equal(msi.installerKind, 'msi');
+
+  // Falls back to the available installer when the preferred kind is absent.
+  const nsisOnly = parseDesktopManifest(Buffer.from(JSON.stringify({
+    version: '9.9.9',
+    nsis: { url: `${base}/aimux-setup.exe`, sha256 },
+  })), '0.6.0', { prefer: 'msi' });
+  assert.equal(nsisOnly.installerKind, 'nsis');
+  assert.equal(nsisOnly.downloadable, true);
+
+  assert.throws(
+    () => parseDesktopManifest(Buffer.from(JSON.stringify({
+      version: '9.9.9',
+      nsis: { url: 'http://evil.example.com/a.exe', sha256 },
+    })), '0.6.0'),
+    /HTTPS/,
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-nsis-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dl = await downloadVerifiedInstaller({ url: nsis.installerUrl, sha256, version: '9.9.9', kind: 'nsis', destDir: dir });
+  assert.equal(dl.ok, true);
+  assert.equal(path.basename(dl.file), 'aimux_9.9.9_x64-setup.exe');
+  assert.equal(fs.readFileSync(dl.file, 'utf8'), exeBytes.toString('utf8'));
+});
+
+test('detectDesktopInstallerKind distinguishes NSIS, MSI and Cargo build directories', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-kind-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const nsisDir = path.join(dir, 'nsis-app');
+  fs.mkdirSync(nsisDir);
+  const nsisExe = path.join(nsisDir, 'aimux-desktop.exe');
+  fs.writeFileSync(nsisExe, 'MZ');
+  fs.writeFileSync(path.join(nsisDir, 'uninstall.exe'), 'MZ');
+  assert.equal(detectDesktopInstallerKind({ env: { AIMUX_DESKTOP_EXE: nsisExe }, platform: 'linux' }), 'nsis');
+
+  // MSI install directory has no uninstall.exe.
+  const msiDir = path.join(dir, 'msi-app');
+  fs.mkdirSync(msiDir);
+  const msiExe = path.join(msiDir, 'aimux-desktop.exe');
+  fs.writeFileSync(msiExe, 'MZ');
+  assert.equal(detectDesktopInstallerKind({ env: { AIMUX_DESKTOP_EXE: msiExe }, platform: 'linux' }), 'msi');
+
+  // Cargo build output must not be mistaken for an MSI installation.
+  const cargoExe = path.join(dir, 'target', 'release', 'aimux-desktop.exe');
+  fs.mkdirSync(path.dirname(cargoExe), { recursive: true });
+  fs.writeFileSync(cargoExe, 'MZ');
+  assert.equal(detectDesktopInstallerKind({ env: { AIMUX_DESKTOP_EXE: cargoExe }, platform: 'linux' }), 'nsis');
+
+  // Staged resources/aimux layout infers install root even without AIMUX_DESKTOP_EXE.
+  const stagedMsi = path.join(dir, 'staged-msi', 'resources', 'aimux', 'src', 'client', 'lib', 'desktopUpdate.js');
+  assert.equal(
+    detectDesktopInstallerKind({ env: {}, platform: 'linux', moduleUrl: pathToFileURL(stagedMsi).href }),
+    'msi',
+  );
+  assert.equal(detectDesktopInstallerKind({ env: {}, platform: 'linux' }), 'nsis');
 });

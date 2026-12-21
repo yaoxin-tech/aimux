@@ -69,7 +69,8 @@ describe('MaintenancePage', () => {
     Element.prototype.scrollIntoView = vi.fn();
     updateState.lastCheckedAt = '';
     updateState.desktop = {
-      checked: false, configured: false, hasUpdate: false, latest: null, notes: [], msiUrl: null, downloadable: false, error: '',
+      checked: false, configured: false, hasUpdate: false, latest: null, notes: [],
+      manifestUrl: '', installerKind: null, installerUrl: null, downloadable: false, error: '',
     };
     vi.mocked(isTauriDesktop).mockReturnValue(false);
     vi.mocked(dashboardApi.settings).mockResolvedValue(baseSettings);
@@ -205,6 +206,42 @@ describe('MaintenancePage', () => {
     await wrapper.findAll('button').find((b) => b.text() === '确认更新')?.trigger('click');
     await flushPromises();
     expect(dashboardApi.selfUpdate).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('presents desktop-installed builds as Windows app updates instead of npm channel or git pull', async () => {
+    vi.mocked(isTauriDesktop).mockReturnValue(true);
+    vi.mocked(dashboardApi.settings).mockResolvedValue({
+      ...baseSettings,
+      updates: {
+        ...baseSettings.updates,
+        installMethod: 'desktop',
+        registryUrl: '',
+        channel: '',
+        command: '',
+      },
+    });
+    vi.mocked(dashboardApi.desktopUpdateCheck).mockResolvedValue({
+      ok: true,
+      configured: true,
+      currentVersion: '0.6.0',
+      latest: '0.6.0',
+      hasUpdate: false,
+      manifestUrl: 'https://github.com/yaoxin-tech/aimux/releases/latest/download/desktop-manifest.json',
+      installerKind: 'nsis',
+      installerUrl: 'https://github.com/yaoxin-tech/aimux/releases/latest/download/aimux_0.6.0_x64-setup.exe',
+      downloadable: false,
+    });
+    const wrapper = mount(MaintenancePage, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Windows 桌面版 · GitHub Releases 更新');
+    expect(wrapper.text()).toContain('桌面安装包（NSIS）');
+    expect(wrapper.text()).toContain('桌面客户端已是最新版本（v0.6.0）');
+    expect(wrapper.text()).not.toContain('registry.npmjs.org');
+    expect(wrapper.text()).not.toContain('git pull');
+    expect(wrapper.text()).not.toContain('通道 latest');
+    expect(wrapper.findAll('button').some((b) => b.text() === '更新客户端')).toBe(false);
     wrapper.unmount();
   });
 

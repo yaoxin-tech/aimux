@@ -467,6 +467,7 @@ export interface SettingsResponse {
     openOnStart: boolean;
   };
   updates: {
+    installMethod?: 'desktop' | 'npm' | 'source';
     registryUrl: string;
     channel: string;
     officialRepo: string;
@@ -490,6 +491,12 @@ export interface DesktopUpdateCheckResponse {
   latest?: string | null;
   hasUpdate: boolean;
   notes?: string[];
+  manifestUrl?: string;
+  installerKind?: 'nsis' | 'msi' | null;
+  installerUrl?: string | null;
+  installerSha256?: string | null;
+  installerSize?: number | null;
+  nsisUrl?: string | null;
   msiUrl?: string | null;
   msiSha256?: string | null;
   msiSize?: number | null;
@@ -502,6 +509,7 @@ export interface DesktopUpdateDownloadResponse {
   file?: string;
   version?: string;
   size?: number;
+  installerKind?: 'nsis' | 'msi';
   error?: string;
 }
 

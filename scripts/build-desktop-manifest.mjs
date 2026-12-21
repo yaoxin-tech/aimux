@@ -2,15 +2,15 @@
  * Build `desktop-manifest.json` for the aimux Windows desktop update channel.
  *
  * Usage:
- *   node scripts/build-desktop-manifest.mjs [--msi <file>] [--base-url <https-url>] [--msi-url <https-url>] [--out <file>]
+ *   node scripts/build-desktop-manifest.mjs [--nsis <file>] [--msi <file>] [--base-url <https-url>] [--nsis-url <https-url>] [--msi-url <https-url>] [--out <file>]
  *
- * Resolution order for the public MSI URL:
- *   1. `--msi-url` (exact public URL of the installer)
+ * Resolution order for each public installer URL:
+ *   1. `--nsis-url` / `--msi-url` (exact public URL of the installer)
  *   2. `--base-url` or `AIMUX_DESKTOP_RELEASE_BASE_URL` (directory/prefix URL)
  *   3. `GITHUB_REPOSITORY` in GitHub Actions -> `https://github.com/<owner>/<repo>/releases/latest/download`
  *
  * The emitted manifest is consumed by `src/client/lib/desktopUpdate.js`:
- * { version, notes, msi: { url, sha256, size } }
+ * { version, notes, nsis?: { url, sha256, size }, msi?: { url, sha256, size } }
  */
 
 import fs from 'node:fs';
@@ -51,34 +51,57 @@ export function extractReleaseNotes(changelog, version, limit = 6) {
   return notes;
 }
 
-export function resolveMsiFile(bundleDir, version, explicitMsi) {
-  if (explicitMsi) {
-    const full = path.resolve(explicitMsi);
+function pickVersionedInstaller(dir, ext, version, label, explicit, required) {
+  if (explicit) {
+    const full = path.resolve(explicit);
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
-      throw new Error(`指定的 MSI 文件不存在：${full}`);
+      throw new Error(`指定的 ${label} 文件不存在：${full}`);
     }
     return full;
   }
-  const msiDir = path.join(bundleDir, 'msi');
-  if (!fs.existsSync(msiDir)) {
-    throw new Error(`未找到 MSI 输出目录：${msiDir}。请先运行 npm run build:desktop（或 build-desktop.cmd）。`);
+  if (!fs.existsSync(dir)) {
+    if (required) throw new Error(`未找到 ${label} 输出目录：${dir}。请先运行 npm run build:desktop（或 build-desktop.cmd）。`);
+    return null;
   }
-  const files = fs.readdirSync(msiDir).filter((name) => name.toLowerCase().endsWith('.msi'));
+  const files = fs.readdirSync(dir).filter((name) => name.toLowerCase().endsWith(ext));
   if (!files.length) {
-    throw new Error(`目录中没有 .msi 安装包：${msiDir}。请先运行 npm run build:desktop。`);
+    if (required) throw new Error(`目录中没有 ${ext} 安装包：${dir}。请先运行 npm run build:desktop。`);
+    return null;
   }
   const exact = files.find((name) => name.includes(`_${version}_`)) || files.find((name) => name.includes(version));
+  if (!exact) {
+    // Never silently label a leftover installer from another version (e.g. a
+    // stale 0.6.0 MSI after downgrading package.json to 0.1.0) as `version`.
+    const stale = files.filter((name) => {
+      const m = name.match(/_(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)[_.]/);
+      return m && m[1] !== version;
+    });
+    if (stale.length === files.length) {
+      throw new Error(
+        `${label} 目录中的安装包版本与当前版本 v${version} 不一致（${files.join(', ')}），` +
+        `请重新运行 npm run build:desktop 构建 v${version} 安装包。`,
+      );
+    }
+  }
   const chosen = exact || (files.length === 1 ? files[0] : null);
   if (!chosen) {
-    throw new Error(`MSI 目录中存在多个安装包且无法匹配版本 ${version}，请用 --msi 显式指定：${files.join(', ')}`);
+    throw new Error(`${label} 目录中存在多个安装包且无法匹配版本 ${version}，请用 --${label.toLowerCase()} 显式指定：${files.join(', ')}`);
   }
-  return path.join(msiDir, chosen);
+  return path.join(dir, chosen);
 }
 
-export function resolvePublicMsiUrl({ filename, version, msiUrl, baseUrl, env = process.env }) {
-  if (msiUrl) {
-    const url = new URL(msiUrl);
-    if (url.protocol !== 'https:') throw new Error('公网 MSI 下载地址必须是 HTTPS');
+export function resolveMsiFile(bundleDir, version, explicitMsi, { required = true } = {}) {
+  return pickVersionedInstaller(path.join(bundleDir, 'msi'), '.msi', version, 'MSI', explicitMsi, required);
+}
+
+export function resolveNsisFile(bundleDir, version, explicitNsis, { required = false } = {}) {
+  return pickVersionedInstaller(path.join(bundleDir, 'nsis'), '.exe', version, 'NSIS', explicitNsis, required);
+}
+
+export function resolvePublicInstallerUrl({ filename, explicitUrl, baseUrl, env = process.env }) {
+  if (explicitUrl) {
+    const url = new URL(explicitUrl);
+    if (url.protocol !== 'https:') throw new Error('公网安装包下载地址必须是 HTTPS');
     return url.toString();
   }
   let base = String(baseUrl || env.AIMUX_DESKTOP_RELEASE_BASE_URL || '').trim();
@@ -86,7 +109,7 @@ export function resolvePublicMsiUrl({ filename, version, msiUrl, baseUrl, env = 
     base = `https://github.com/${env.GITHUB_REPOSITORY}/releases/latest/download`;
   }
   if (!base) {
-    throw new Error('缺少公网下载地址：请传 --base-url / --msi-url，或设置 AIMUX_DESKTOP_RELEASE_BASE_URL / GITHUB_REPOSITORY');
+    throw new Error('缺少公网下载地址：请传 --base-url / --nsis-url / --msi-url，或设置 AIMUX_DESKTOP_RELEASE_BASE_URL / GITHUB_REPOSITORY');
   }
   if (!/^https:\/\//i.test(base)) {
     throw new Error(`公网下载地址必须是 HTTPS：${base}`);
@@ -95,25 +118,37 @@ export function resolvePublicMsiUrl({ filename, version, msiUrl, baseUrl, env = 
   return `${base.replace(/\/+$/, '')}/${encodedName}`;
 }
 
+export function resolvePublicMsiUrl({ filename, version, msiUrl, baseUrl, env = process.env }) {
+  return resolvePublicInstallerUrl({ filename, explicitUrl: msiUrl, baseUrl, env });
+}
+
+function installerManifestEntry(filePath, explicitUrl, baseUrl, env) {
+  const bytes = fs.readFileSync(filePath);
+  return {
+    url: resolvePublicInstallerUrl({ filename: path.basename(filePath), explicitUrl, baseUrl, env }),
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    size: bytes.length,
+  };
+}
+
 export function buildDesktopManifest({
   version,
   changelog = '',
+  nsisPath,
+  nsisUrl,
   msiPath,
   msiUrl,
   baseUrl,
   env = process.env,
 }) {
-  const bytes = fs.readFileSync(msiPath);
-  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-  const filename = path.basename(msiPath);
+  if (!nsisPath && !msiPath) {
+    throw new Error('未找到任何桌面安装包（NSIS .exe 或 MSI .msi），请先运行 npm run build:desktop。');
+  }
   return {
     version,
     notes: extractReleaseNotes(changelog, version),
-    msi: {
-      url: resolvePublicMsiUrl({ filename, version, msiUrl, baseUrl, env }),
-      sha256,
-      size: bytes.length,
-    },
+    ...(nsisPath ? { nsis: installerManifestEntry(nsisPath, nsisUrl, baseUrl, env) } : {}),
+    ...(msiPath ? { msi: installerManifestEntry(msiPath, msiUrl, baseUrl, env) } : {}),
   };
 }
 
@@ -121,7 +156,9 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--msi') opts.msi = argv[++i];
+    if (arg === '--nsis') opts.nsis = argv[++i];
+    else if (arg === '--nsis-url') opts.nsisUrl = argv[++i];
+    else if (arg === '--msi') opts.msi = argv[++i];
     else if (arg === '--msi-url') opts.msiUrl = argv[++i];
     else if (arg === '--base-url') opts.baseUrl = argv[++i];
     else if (arg === '--out') opts.out = argv[++i];
@@ -136,16 +173,24 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
   const bundleDir = path.resolve(opts.bundleDir || DEFAULT_BUNDLE_DIR);
-  const msiPath = resolveMsiFile(bundleDir, version, opts.msi);
+  const nsisPath = resolveNsisFile(bundleDir, version, opts.nsis);
+  const msiPath = resolveMsiFile(bundleDir, version, opts.msi, { required: !nsisPath });
   const changelogPath = path.join(ROOT, 'CHANGELOG.md');
   const changelog = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
-  const manifest = buildDesktopManifest({ version, changelog, msiPath, baseUrl: opts.baseUrl, msiUrl: opts.msiUrl, env });
+  const manifest = buildDesktopManifest({
+    version, changelog, nsisPath, nsisUrl: opts.nsisUrl, msiPath, msiUrl: opts.msiUrl, baseUrl: opts.baseUrl, env,
+  });
   const outPath = path.resolve(opts.out || path.join(bundleDir, 'desktop-manifest.json'));
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   process.stdout.write(`[ok] 桌面更新清单已生成：${outPath}\n`);
-  process.stdout.write(`     版本 v${manifest.version} · ${manifest.msi.url}\n`);
-  process.stdout.write(`     SHA256 ${manifest.msi.sha256} (${manifest.msi.size} bytes)\n`);
+  process.stdout.write(`     版本 v${manifest.version}\n`);
+  for (const key of ['nsis', 'msi']) {
+    if (manifest[key]) {
+      process.stdout.write(`     ${key.toUpperCase()} ${manifest[key].url}\n`);
+      process.stdout.write(`     SHA256 ${manifest[key].sha256} (${manifest[key].size} bytes)\n`);
+    }
+  }
   return manifest;
 }
 

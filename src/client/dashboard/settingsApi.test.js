@@ -38,3 +38,23 @@ test('buildDashboardSettings returns read-only config, update source, and named 
   assert.equal(result.profiles[0].name, 'team-base');
   assert.equal(fs.existsSync(path.join(home, 'config.json')), false);
 });
+
+test('buildDashboardSettings hides npm channel and git pull hints for desktop-installed runtime', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aimux-settings-desktop-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const result = buildDashboardSettings({
+    store: { home },
+    clientConfig: {},
+    port: 4783,
+    registry: { list: () => [] },
+    selfUpdate: { latest: '9.9.9', notes: ['npm note'] },
+    installMethod: 'desktop',
+  });
+
+  assert.equal(result.updates.installMethod, 'desktop');
+  assert.equal(result.updates.channel, '');
+  assert.equal(result.updates.registryUrl, '');
+  assert.equal(result.updates.latest, null);
+  assert.equal(result.updates.canRun, false);
+  assert.equal(result.updates.command, '');
+});

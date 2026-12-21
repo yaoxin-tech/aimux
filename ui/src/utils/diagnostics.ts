@@ -29,7 +29,7 @@ export async function buildDiagnosticsReport(): Promise<string> {
       `- 本地服务：http://${settings.dashboard.host}:${settings.meta.port}（配置端口 ${settings.dashboard.configuredPort}）`,
       `- 数据目录：${redactUserPaths(settings.meta.home)}`,
       `- 项目目录：${redactUserPaths(settings.meta.projectDir)}`,
-      `- 更新通道：${settings.updates.channel}（最新 ${settings.updates.latest || '未知'}）`,
+      `- 更新通道：${settings.updates.installMethod === 'desktop' ? 'Windows 桌面安装版（GitHub Releases / 安装包更新）' : `${settings.updates.channel}（最新 ${settings.updates.latest || '未知'}）`}`,
     );
   }
   if (overview) {

@@ -1,13 +1,14 @@
 /**
- * Desktop MSI update channel: optional HTTPS manifest → SHA256-verified
+ * Desktop update channel: HTTPS manifest → SHA256-verified NSIS (.exe) or MSI
  * installer download. Never auto-executes anything; when unconfigured it
  * reports a neutral fallback instead of inventing a release server.
  *
- * Manifest shape:
+ * Manifest shape (either or both installers may be present):
  * {
- *   "version": "0.7.0",
+ *   "version": "0.1.0",
  *   "notes": ["..."],
- *   "msi": { "url": "https://…/aimux_0.7.0_x64_en-US.msi", "sha256": "<64 hex>", "size": 6050000 }
+ *   "nsis": { "url": "https://…/aimux_0.1.0_x64-setup.exe", "sha256": "<64 hex>", "size": 12800000 },
+ *   "msi":  { "url": "https://…/aimux_0.1.0_x64_en-US.msi",  "sha256": "<64 hex>", "size": 12100000 }
  * }
  */
 
@@ -16,10 +17,12 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isNewer } from './semver.js';
 
 const MAX_MANIFEST_BYTES = 256 * 1024;
-const MAX_MSI_BYTES = 256 * 1024 * 1024;
+const MAX_INSTALLER_BYTES = 256 * 1024 * 1024;
 
 /** Extract `owner/repo` from common npm `repository` forms pointing at GitHub. */
 export function parseGithubRepo(repository) {
@@ -101,42 +104,110 @@ function requestBuffer(rawUrl, { timeoutMs = 5000, maxBytes = MAX_MANIFEST_BYTES
   });
 }
 
-export function parseDesktopManifest(buf, currentVersion) {
+function parseInstallerEntry(entry) {
+  const url = String(entry?.url || '').trim();
+  const sha256 = String(entry?.sha256 || '').trim().toLowerCase();
+  if (url && !allowedUrl(url, true)) throw new Error('安装包地址必须是 HTTPS');
+  if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('安装包 sha256 格式非法');
+  if (!url || !sha256) return null;
+  return { url, sha256, size: Number(entry?.size) || null };
+}
+
+/**
+ * Detect whether the running desktop app was installed via NSIS or MSI so an
+ * upgrade replaces the existing installation instead of installing a second copy.
+ * NSIS always writes `<install>/uninstall.exe` (and `Uninstall\aimux`); MSI
+ * installs have no `uninstall.exe` and register `Uninstall\{ProductCode}`.
+ */
+function hasNsisUninstaller(installDir) {
+  try {
+    return Boolean(installDir) && fs.existsSync(path.join(installDir, 'uninstall.exe'));
+  } catch {
+    return false;
+  }
+}
+
+function isCargoTargetDir(dir) {
+  return /[\\/]target[\\/](?:debug|release)(?:[\\/]|$)/i.test(dir);
+}
+
+export function detectDesktopInstallerKind({ env = process.env, platform = process.platform, moduleUrl = import.meta.url } = {}) {
+  const exePath = String(env?.AIMUX_DESKTOP_EXE || '').trim();
+  if (exePath) {
+    const dir = path.dirname(exePath);
+    if (hasNsisUninstaller(dir)) return 'nsis';
+    // A real install dir without uninstall.exe is an MSI install (never guess
+    // MSI for `cargo build` output under target/debug or target/release).
+    if (!isCargoTargetDir(dir)) return 'msi';
+  }
+  // Staged runtime layout: <install>/resources/aimux/src/client/lib/desktopUpdate.js
+  // → package root is ../../../, install root is two levels above that.
+  try {
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(moduleUrl)), '..', '..', '..');
+    if (path.basename(pkgRoot).toLowerCase() === 'aimux' && path.basename(path.dirname(pkgRoot)).toLowerCase() === 'resources') {
+      const installDir = path.dirname(path.dirname(pkgRoot));
+      if (hasNsisUninstaller(installDir)) return 'nsis';
+      if (!isCargoTargetDir(installDir)) return 'msi';
+    }
+  } catch { /* fall through to registry probe */ }
+  if (platform === 'win32') {
+    try {
+      const r = spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\aimux', '/v', 'UninstallString'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        windowsHide: true,
+      });
+      const out = `${r.stdout || ''}`;
+      if (/msiexec/i.test(out)) return 'msi';
+      if (/uninstall\.exe|aimux/i.test(out)) return 'nsis';
+    } catch { /* fall back to default below */ }
+  }
+  return 'nsis';
+}
+
+export function parseDesktopManifest(buf, currentVersion, { prefer = 'nsis' } = {}) {
   let data;
   try { data = JSON.parse(buf.toString('utf8')); } catch { throw new Error('更新清单不是合法 JSON'); }
   const version = String(data?.version || '').trim();
   if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) throw new Error('更新清单缺少合法 version');
   const notes = Array.isArray(data?.notes) ? data.notes.filter((n) => typeof n === 'string' && n.trim()).slice(0, 12) : [];
-  const msiUrl = String(data?.msi?.url || '').trim();
-  const sha256 = String(data?.msi?.sha256 || '').trim().toLowerCase();
-  if (msiUrl && !allowedUrl(msiUrl, true)) throw new Error('安装包地址必须是 HTTPS');
-  if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('安装包 sha256 格式非法');
-  const size = Number(data?.msi?.size) || null;
+  const nsisEntry = parseInstallerEntry(data?.nsis);
+  const msiEntry = parseInstallerEntry(data?.msi);
+  const nsis = nsisEntry ? { kind: 'nsis', ...nsisEntry } : null;
+  const msi = msiEntry ? { kind: 'msi', ...msiEntry } : null;
+  const selected = prefer === 'msi' ? (msi || nsis) : (nsis || msi);
   const hasUpdate = isNewer(version, currentVersion);
   return {
     configured: true,
     latest: version,
     hasUpdate,
     notes,
-    msiUrl: msiUrl || null,
-    msiSha256: sha256 || null,
-    msiSize: size,
-    downloadable: Boolean(hasUpdate && msiUrl && sha256),
+    installerKind: selected?.kind || null,
+    installerUrl: selected?.url || null,
+    installerSha256: selected?.sha256 || null,
+    installerSize: selected?.size || null,
+    downloadable: Boolean(hasUpdate && selected),
+    nsisUrl: nsis?.url || null,
+    nsisSha256: nsis?.sha256 || null,
+    nsisSize: nsis?.size || null,
+    msiUrl: msi?.url || null,
+    msiSha256: msi?.sha256 || null,
+    msiSize: msi?.size || null,
   };
 }
 
-export async function fetchDesktopRelease({ url, currentVersion, timeoutMs = 5000 } = {}) {
+export async function fetchDesktopRelease({ url, currentVersion, prefer = 'nsis', timeoutMs = 5000 } = {}) {
   if (!url) return { configured: false, hasUpdate: false, latest: null, notes: [], downloadable: false };
   try {
     const buf = await requestBuffer(url, { timeoutMs, maxBytes: MAX_MANIFEST_BYTES });
-    return { ok: true, ...parseDesktopManifest(buf, currentVersion) };
+    return { ok: true, ...parseDesktopManifest(buf, currentVersion, { prefer }) };
   } catch (err) {
     return { ok: false, configured: true, hasUpdate: false, latest: null, notes: [], downloadable: false, error: String(err?.message || err) };
   }
 }
 
-/** Stream an MSI to `destDir`, verify SHA256, and atomically rename on success. */
-export function downloadVerifiedMsi({ url, sha256, version, destDir, maxBytes = MAX_MSI_BYTES, timeoutMs = 30000 } = {}) {
+/** Stream an NSIS (.exe) or MSI installer to `destDir`, verify SHA256, and atomically rename on success. */
+export function downloadVerifiedInstaller({ url, sha256, version, kind, destDir, maxBytes = MAX_INSTALLER_BYTES, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     const expected = String(sha256 || '').trim().toLowerCase();
     if (!allowedUrl(url, true)) { resolve({ ok: false, error: '安装包地址必须是 HTTPS' }); return; }
@@ -146,7 +217,9 @@ export function downloadVerifiedMsi({ url, sha256, version, destDir, maxBytes = 
       resolve({ ok: false, error: `无法创建更新目录：${err?.message || err}` });
       return;
     }
-    const finalFile = path.join(destDir, `aimux_${version}_x64.msi`);
+    const isExe = kind === 'nsis' || kind === 'exe' || (!kind && /\.exe(?:$|[?#])/i.test(url));
+    const suffix = isExe ? '_x64-setup.exe' : '_x64.msi';
+    const finalFile = path.join(destDir, `aimux_${version}${suffix}`);
     const partFile = `${finalFile}.part`;
     const mod = url.startsWith('http:') ? http : https;
     const hash = crypto.createHash('sha256');
@@ -210,4 +283,9 @@ export function downloadVerifiedMsi({ url, sha256, version, destDir, maxBytes = 
     req.on('error', (err) => finish({ ok: false, error: String(err?.message || err) }));
     req.on('timeout', () => req.destroy(new Error('下载超时')));
   });
+}
+
+/** Backward-compatible alias for the original MSI-only downloader. */
+export function downloadVerifiedMsi(options = {}) {
+  return downloadVerifiedInstaller({ kind: 'msi', ...options });
 }

@@ -574,7 +574,12 @@ export async function run(argv) {
     case 'update': {
       // 客户端本体自更新：仅 npm 全局安装形态可自我更新；源码目录运行提示 git pull
       const { installMethodOf, updateSourceOf, fetchLatestVersion, runNpmUpdate, isNewer, CLIENT_VERSION } = await import('./lib/selfUpdate.js');
-      if (installMethodOf() !== 'npm') {
+      const method = installMethodOf();
+      if (method === 'desktop') {
+        process.stdout.write('当前为 Windows 桌面安装版——请在桌面端「更新与维护」中检查并安装新版安装包（或前往 GitHub Releases 下载）\n');
+        return 0;
+      }
+      if (method !== 'npm') {
         process.stdout.write('当前从源码目录运行（非 npm 全局安装）——用 git pull 更新源码，或改用 npm i -g aimux 安装正式版\n');
         return 0;
       }

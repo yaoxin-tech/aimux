@@ -39,6 +39,8 @@ export function stageDesktopResources({ rootDir = ROOT, outDir } = {}) {
   fs.cpSync(path.join(rootDir, 'ui', 'dist'), path.join(target, 'ui', 'dist'), { recursive: true });
 
   // Re-write package.json with only runtime metadata (no devDependencies/scripts).
+  // Keep `repository` (and explicit manifest override) so the installed desktop
+  // app can still derive its default GitHub Releases update manifest URL.
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   const runtimePkg = {
     name: rootPkg.name,
@@ -47,6 +49,10 @@ export function stageDesktopResources({ rootDir = ROOT, outDir } = {}) {
     type: 'module',
     bin: rootPkg.bin,
     engines: rootPkg.engines,
+    ...(rootPkg.repository ? { repository: rootPkg.repository } : {}),
+    ...(rootPkg.aimux?.desktopManifestUrl
+      ? { aimux: { desktopManifestUrl: rootPkg.aimux.desktopManifestUrl } }
+      : {}),
   };
   fs.writeFileSync(path.join(target, 'package.json'), `${JSON.stringify(runtimePkg, null, 2)}\n`, 'utf8');
   return target;

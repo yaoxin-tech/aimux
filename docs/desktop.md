@@ -81,19 +81,24 @@ npm run build:desktop    # 构建 ui/dist → 暂存 Node 运行时 → 编译�
 
 桌面端名称为 **`aimux`**，提供两种 Windows 安装包（产物均在 `src-tauri/target/release/bundle/`）：
 
-- **MSI**：`msi/aimux_<version>_x64_en-US.msi`（推荐用于自动升级，安装后可被升级流程校验与覆盖安装）
-- **NSIS 安装器**：`nsis/aimux_<version>_x64-setup.exe`（适合官网/群聊手动下载安装）
+- **NSIS 安装器**：`nsis/aimux_<version>_x64-setup.exe`（默认推荐，currentUser 安装，支持自动升级）
+- **MSI 安装包**：`msi/aimux_<version>_x64_en-US.msi`（适合企业分发，同样支持自动升级）
 
-无论选择哪种托管方式，自动升级都依赖一份 **`desktop-manifest.json`** 更新清单（格式如下）。仓库已提供零依赖生成脚本 `scripts/build-desktop-manifest.mjs`，会自动计算 MSI 的 SHA256、提取 `CHANGELOG.md` 当前版本要点：
+无论选择哪种托管方式，自动升级都依赖一份 **`desktop-manifest.json`** 更新清单。仓库已提供零依赖生成脚本 `scripts/build-desktop-manifest.mjs`，会同时收集本地已构建的 NSIS / MSI 安装包，分别计算 SHA256 并提取 `CHANGELOG.md` 当前版本要点：
 
 ```json
 {
-  "version": "0.7.0",
+  "version": "0.1.0",
   "notes": ["新增 · …", "修复 · …"],
-  "msi": {
-    "url": "https://…/aimux_0.7.0_x64_en-US.msi",
+  "nsis": {
+    "url": "https://…/aimux_0.1.0_x64-setup.exe",
     "sha256": "<64 位小写十六进制>",
-    "size": 12345678
+    "size": 12817408
+  },
+  "msi": {
+    "url": "https://…/aimux_0.1.0_x64_en-US.msi",
+    "sha256": "<64 位小写十六进制>",
+    "size": 12100000
   }
 }
 ```
@@ -153,7 +158,7 @@ release-desktop.cmd --local patch --base-url https://downloads.example.com/aimux
 适合国内公网加速或私有化分发：
 
 1. 执行 `release-desktop.cmd --local --base-url https://你的域名/aimux`（或先 `build-desktop.cmd` 再 `npm run manifest:desktop -- --base-url https://你的域名/aimux`）。
-2. 将 `src-tauri/target/release/bundle/msi/*.msi` 与生成的 `src-tauri/target/release/bundle/desktop-manifest.json` 上传到同一 HTTPS 目录即可。
+2. 将 `src-tauri/target/release/bundle/nsis/*.exe`、`src-tauri/target/release/bundle/msi/*.msi`（至少其一）与生成的 `src-tauri/target/release/bundle/desktop-manifest.json` 上传到同一 HTTPS 目录即可。
 
 ### 客户端如何发现并安装升级
 
@@ -180,9 +185,10 @@ npm pkg set repository="github:<owner>/<repo>"
 升级流程的安全边界：
 
 1. 仅允许 **HTTPS** 清单与安装包地址（本机回环调试除外）；
-2. 发现新版本后，由用户在「维护 → 桌面安装包」点击「下载并安装」并二次确认；
-3. 下载过程边下边算 **SHA256**，与清单不一致立即删除 `.part` 文件并中止；
-4. 校验通过后唤起 Windows `msiexec` 并退出管理端完成覆盖安装；`AIMUX_HOME`（插件、宿主配置、日志与偏好）完整保留，已安装插件由宿主独立运行，不受升级影响。
+2. 桌面安装版（无论通过 Tauri 窗口还是浏览器访问本地服务）在「更新与维护」中只展示 Windows 桌面安装包更新，不显示 npm `latest` 通道或 `git pull` 提示；
+3. 客户端通过 sidecar 注入的 `AIMUX_DESKTOP_EXE` 同目录 `uninstall.exe` 及注册表卸载项识别当前安装方式（NSIS / MSI），优先下发同类型安装包，避免 NSIS 与 MSI 混装出两份客户端；
+4. 发现新版本后，由用户点击「下载并安装」并二次确认；下载过程边下边算 **SHA256**，与清单不一致立即删除 `.part` 文件并中止；
+5. 校验通过后唤起 NSIS 安装器（`aimux_*-setup.exe`）或 Windows `msiexec`（`aimux_*.msi`）并退出管理端完成覆盖安装；`AIMUX_HOME`（插件、宿主配置、日志与偏好）完整保留，已安装插件由宿主独立运行，不受升级影响。
 
 ### Windows SmartScreen 提示
 
@@ -190,8 +196,8 @@ npm pkg set repository="github:<owner>/<repo>"
 
 ## 运行原理
 
-1. `npm run prepare:desktop` 将 `bin/`、`src/`、`plugins/`、`examples/` 与 `ui/dist/` 暂存到 `src-tauri/resources/aimux/`，并写入独立的 `"type": "module"` 的 `package.json`，确保脱离仓库目录后仍作为 ESM 运行。
-2. 桌面壳启动时先显示本地 `boot.html` 启动页，同时拉起 `node <resources>/aimux/bin/aimux.js dashboard --port 4783 --no-open`（Windows 使用 `CREATE_NO_WINDOW`，不弹黑窗）。注意 Windows 上 Tauri 的 `resource_dir()` 返回 exe 所在目录，因此入口解析会依次检查 `<exe_dir>/resources/aimux/bin/aimux.js`（Windows 安装布局）、`<resource_dir>/aimux/bin/aimux.js`（macOS/Linux）及开发目录 `bin/aimux.js`。
+1. `npm run prepare:desktop` 将 `bin/`、`src/`、`plugins/`、`examples/` 与 `ui/dist/` 暂存到 `src-tauri/resources/aimux/`，并写入独立的 `"type": "module"` 的 `package.json`（保留 `repository` 以推导默认 GitHub Releases 更新清单地址），确保脱离仓库目录后仍作为 ESM 运行并能零配置检查更新。
+2. 桌面壳启动时先显示本地 `boot.html` 启动页，同时拉起 `node <resources>/aimux/bin/aimux.js dashboard --port 4783 --no-open`（Windows 使用 `CREATE_NO_WINDOW`，不弹黑窗，并注入 `AIMUX_DESKTOP_SHELL=1` 与 `AIMUX_DESKTOP_EXE` 标识桌面安装形态）。注意 Windows 上 Tauri 的 `resource_dir()` 返回 exe 所在目录，因此入口解析会依次检查 `<exe_dir>/resources/aimux/bin/aimux.js`（Windows 安装布局）、`<resource_dir>/aimux/bin/aimux.js`（macOS/Linux）及开发目录 `bin/aimux.js`。
 3. Rust 后台线程持续读取 stdout/stderr（防止管道缓冲写满阻塞服务），解析 `aimux dashboard: http://127.0.0.1:<port>` 并通过 `GET /api/health` 确认 HTTP 就绪后再导航主窗口；若 4783 已有健康的 aimux 服务则直接复用，被其他程序占用时自动回退到空闲端口。启动失败或服务进程意外退出时停留在 `boot.html` 恢复页，可一键重启、查看日志或退出，不会露出浏览器默认的 `ERR_CONNECTION_REFUSED` 页面。
 4. 界面偏好（主题、侧栏模式、密度、内容宽度、动效）与常用 UI 状态（新手引导标记、版本已读、最近命令、剪贴板忽略、托盘错误已读时间戳、接入矩阵隐藏列）通过 `get_ui_prefs` / `set_ui_prefs` 原子写入 `%APPDATA%\com.aimux.desktop\ui-prefs.json`（带字段白名单校验），避免端口变化导致 WebView `localStorage` 丢失；普通浏览器访问时自动回退到 `localStorage`。原生 DWM Mica 主题随保存的外观偏好同步切换。
 5. 全局唤起快捷键与快速启动器：在「设置 → 桌面集成 → 全局唤起快捷键」点击「更改」后录制框自动聚焦，直接按下新组合键即可保存；若组合键被系统或其他工具（如 PowerToys Run）占用，录制框会保留并显示冲突原因，按 `Esc` 或保存成功后焦点返回「更改」按钮。从快速启动器选择页面会通过 hash 路由（`#/<route>`）唤起主窗口；启动器窗口失焦后延迟复查焦点再自动隐藏，避免主窗口切换时误关。

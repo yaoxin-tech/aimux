@@ -569,62 +569,59 @@ onBeforeUnmount(() => {
 
   <section class="log-toolbar card" aria-label="日志筛选">
     <div class="server-filters" role="group" aria-label="服务端筛选（重新检索本地日志库）">
-      <label class="server-filter" title="级别、来源与关键词由服务端检索本地日志库（最多扫描最近 20000 条原始记录）">
-        <span class="filter-kind">服务端筛选</span>
-        <select v-model="level" class="select" aria-label="日志级别">
-          <option value="">全部级别</option>
-          <option v-for="lv in levelOptions" :key="lv" :value="lv">{{ logLevelLabel(lv) }}</option>
-        </select>
-      </label>
+      <span class="filter-kind" title="级别、来源与关键词由服务端检索本地日志库（最多扫描最近 20000 条原始记录）">服务端筛选</span>
+      <select v-model="level" class="select" aria-label="日志级别" title="按级别检索本地日志库">
+        <option value="">全部级别</option>
+        <option v-for="lv in levelOptions" :key="lv" :value="lv">{{ logLevelLabel(lv) }}</option>
+      </select>
+      <select v-model="source" class="select source-select" aria-label="日志来源" title="按来源检索本地日志库">
+        <option value="">全部来源</option>
+        <option v-for="item in sources" :key="item.src" :value="item.src">{{ item.src }}（{{ item.count }}）</option>
+      </select>
       <div class="search-box">
         <AppIcon name="search" :size="14" />
         <input ref="searchEl" v-model="keyword" type="search" placeholder="搜索内容 / 来源…（/ 聚焦，Esc 清空）" aria-label="搜索日志" />
         <button v-if="keyword" type="button" class="clear-btn" aria-label="清空搜索" @click="keyword = ''"><AppIcon name="x" :size="12" /></button>
       </div>
-      <select v-model="source" class="select" aria-label="日志来源">
-        <option value="">全部来源</option>
-        <option v-for="item in sources" :key="item.src" :value="item.src">{{ item.src }}（{{ item.count }}）</option>
-      </select>
     </div>
     <div class="loaded-filters" role="group" :aria-label="`当前已加载范围筛选（仅筛选已加载的 ${rows.length} 条）`">
-      <span class="filter-kind local-kind">已加载范围</span>
-      <select v-model="range" class="select" aria-label="时间范围">
+      <span class="filter-kind local-kind" title="时间范围仅在当前已加载的日志中即时筛选，不重新请求服务端">已加载范围</span>
+      <select v-model="range" class="select" aria-label="时间范围" title="时间范围仅在当前已加载的日志中即时筛选，不重新请求服务端">
         <option value="1h">最近 1 小时</option>
         <option value="24h">最近 24 小时</option>
         <option value="7d">最近 7 天</option>
         <option value="all">全部时间</option>
       </select>
-      <span class="loaded-hint" title="时间范围仅在当前已加载的日志中即时筛选，不重新请求服务端">
-        仅筛选已加载的 <b class="num">{{ rows.length }}</b> 条
-      </span>
     </div>
     <div class="toolbar-spacer" />
-    <button
-      type="button"
-      class="icon-toggle refresh-btn"
-      :disabled="loading"
-      title="刷新日志（R，保持当前滚动位置）"
-      aria-label="刷新日志"
-      @click="load({ preserveScroll: true })"
-    >
-      <AppIcon name="refresh" :size="14" :class="{ spin: loading }" />
-    </button>
-    <AppOverflowMenu
-      text="导出"
-      icon="download"
-      label="导出当前筛选结果"
-      :loading="Boolean(exporting)"
-      :disabled="!filteredRows.length"
-      :items="exportMenuItems"
-    />
-    <div class="view-toggles" role="group" aria-label="视图选项">
-      <button type="button" class="icon-toggle" :class="{ active: wrapLines }" :aria-pressed="wrapLines" title="自动换行（关闭则单行省略）" aria-label="自动换行" @click="wrapLines = !wrapLines">
-        <AppIcon name="wrap" :size="14" />
+    <div class="toolbar-actions">
+      <button
+        type="button"
+        class="icon-toggle refresh-btn"
+        :disabled="loading"
+        title="刷新日志（R，保持当前滚动位置）"
+        aria-label="刷新日志"
+        @click="load({ preserveScroll: true })"
+      >
+        <AppIcon name="refresh" :size="14" :class="{ spin: loading }" />
       </button>
-      <button type="button" class="icon-toggle tail-toggle" :class="{ active: liveTail }" :aria-pressed="liveTail" :title="liveTail ? '实时更新中（每 5 秒拉取），点击暂停' : '已暂停实时更新，点击恢复'" :aria-label="liveTail ? '暂停实时更新' : '恢复实时更新'" @click="liveTail = !liveTail">
-        <AppIcon :name="liveTail ? 'pause' : 'play'" :size="12" />
-        <span>{{ liveTail ? '实时' : '暂停' }}</span>
-      </button>
+      <AppOverflowMenu
+        text="导出"
+        icon="download"
+        label="导出当前筛选结果"
+        :loading="Boolean(exporting)"
+        :disabled="!filteredRows.length"
+        :items="exportMenuItems"
+      />
+      <div class="view-toggles" role="group" aria-label="视图选项">
+        <button type="button" class="icon-toggle" :class="{ active: wrapLines }" :aria-pressed="wrapLines" title="自动换行（关闭则单行省略）" aria-label="自动换行" @click="wrapLines = !wrapLines">
+          <AppIcon name="wrap" :size="14" />
+        </button>
+        <button type="button" class="icon-toggle tail-toggle" :class="{ active: liveTail }" :aria-pressed="liveTail" :title="liveTail ? '实时更新中（每 5 秒拉取），点击暂停' : '已暂停实时更新，点击恢复'" :aria-label="liveTail ? '暂停实时更新' : '恢复实时更新'" @click="liveTail = !liveTail">
+          <AppIcon :name="liveTail ? 'pause' : 'play'" :size="12" />
+          <span>{{ liveTail ? '实时' : '暂停' }}</span>
+        </button>
+      </div>
     </div>
   </section>
 
@@ -648,6 +645,9 @@ onBeforeUnmount(() => {
     <div class="log-meta-bar">
       <span class="meta-summary">
         <span class="num">显示 {{ filteredRows.length }} 条 · 已加载 {{ rows.length }}<template v-if="serverTotal !== null"> / 共 {{ serverTotal }} 条匹配</template></span>
+        <span v-if="range !== 'all'" class="loaded-scope-hint" title="时间范围仅在当前已加载的日志中即时筛选，不重新请求服务端">
+          仅筛选已加载的 {{ rows.length }} 条
+        </span>
         <span v-if="hitLoadCap" class="cap-warn" :title="`页面单次最多加载 ${SERVER_LOG_LIMIT} 条；导出最多支持 ${EXPORT_LOG_LIMIT} 条匹配日志`">
           已达加载上限（{{ SERVER_LOG_LIMIT }} 条），更早记录可通过导出获取
         </span>
@@ -725,22 +725,27 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.log-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 12px; margin-bottom: 12px; }
-.server-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-right: 8px; border-right: 1px solid var(--border-default); }
-.server-filter { display: inline-flex; align-items: center; gap: 6px; }
-.filter-kind { padding: 1px 5px; border-radius: var(--radius-xs); background: var(--info-soft); color: var(--info); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.log-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; margin-bottom: 12px; }
+.server-filters { display: flex; flex: 1 1 460px; align-items: center; flex-wrap: nowrap; gap: 8px; min-width: 0; padding-right: 12px; border-right: 1px solid var(--border-default); }
+.server-filters > .select { flex-shrink: 0; height: var(--control-h, 30px); }
+.source-select { max-width: 172px; }
+.filter-kind { flex-shrink: 0; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--info-soft); color: var(--info); font-size: 10px; font-weight: 600; white-space: nowrap; }
 .local-kind { background: var(--bg-subtle); color: var(--text-secondary); box-shadow: inset 0 0 0 1px var(--border-default); }
-.loaded-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.loaded-hint { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
-.loaded-hint b { color: var(--text-secondary); font-weight: 600; }
-.search-box { display: flex; align-items: center; gap: 6px; width: min(280px, 100%); padding: 0 9px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--text-muted); }
+.loaded-filters { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; }
+.loaded-filters .select { height: var(--control-h, 30px); }
+.search-box { display: flex; flex: 1 1 160px; align-items: center; gap: 6px; min-width: 140px; max-width: 260px; height: var(--control-h, 30px); padding: 0 9px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--text-muted); }
 .search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.search-box input { width: 100%; height: var(--control-h, 30px); padding: 0; border: 0; background: transparent; outline: none; font-size: 12px; }
-.clear-btn { display: grid; place-items: center; padding: 2px; border: 0; border-radius: 50%; background: var(--bg-subtle); color: var(--text-muted); cursor: pointer; }
-.toolbar-spacer { flex: 1; }
-.view-toggles { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-subtle); }
+.search-box input { width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; outline: none; font-size: 12px; appearance: none; }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.clear-btn { display: grid; flex-shrink: 0; place-items: center; padding: 2px; border: 0; border-radius: 50%; background: var(--bg-subtle); color: var(--text-muted); cursor: pointer; }
+.toolbar-spacer { flex: 1 0 0; }
+.toolbar-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; margin-left: auto; }
+.view-toggles { display: inline-flex; align-items: center; gap: 2px; height: var(--control-h, 30px); padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-subtle); }
 .icon-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 24px; padding: 0 5px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); font-size: 11px; cursor: pointer; }
-.icon-toggle:hover { color: var(--text-primary); background: var(--bg-hover); }
+.refresh-btn { width: var(--control-h, 30px); height: var(--control-h, 30px); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); }
+.view-toggles .icon-toggle { height: 100%; }
+.icon-toggle:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-hover); }
+.icon-toggle:disabled { opacity: 0.5; cursor: wait; }
 .icon-toggle.active { background: var(--bg-surface); color: var(--accent); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
 .tail-toggle { padding: 0 7px; }
 .empty-actions { display: flex; align-items: center; gap: 8px; }
@@ -750,7 +755,7 @@ onBeforeUnmount(() => {
 .log-shell { position: relative; overflow: hidden; }
 .log-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; padding: 7px 14px; border-bottom: 1px solid var(--border-default); background: var(--bg-subtle); color: var(--text-muted); font-size: 11px; }
 .meta-summary { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.cap-warn { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--warning-soft); color: var(--warning); font-size: 10.5px; }
+.loaded-scope-hint { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--bg-surface); box-shadow: inset 0 0 0 1px var(--border-default); color: var(--text-secondary); font-size: 10.5px; }
 .meta-right { display: inline-flex; align-items: center; gap: 10px; }
 .older-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; }
 .older-btn:hover:not(:disabled) { text-decoration: underline; }
@@ -805,11 +810,15 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-@media (max-width: 860px) {
-  .search-box { width: 100%; }
-  .server-filters, .loaded-filters { width: 100%; }
-  .server-filters { border-right: 0; padding-right: 0; }
-  .toolbar-spacer { display: none; }
+@media (max-width: 1180px) {
+  .server-filters { flex-basis: 100%; padding-right: 0; border-right: 0; }
+  .search-box { max-width: none; }
   .log-meta-bar .hint { display: none; }
+}
+
+@media (max-width: 720px) {
+  .server-filters { flex-wrap: wrap; }
+  .search-box { flex-basis: 100%; min-width: 0; }
+  .loaded-filters { flex: 1 1 auto; }
 }
 </style>
