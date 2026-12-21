@@ -246,6 +246,8 @@ async function onCheckUpdate(manual = true) {
     toast.info(`发现新版本 v${updateState.desktop.latest}`, '可在下方确认后下载并校验安装包');
   } else if (updateState.desktop.configured && updateState.desktop.error) {
     toast.warning('桌面更新源暂不可达', updateState.desktop.error);
+  } else if (isDesktopInstall.value && updateState.desktop.checked && !updateState.desktop.configured) {
+    toast.warning('未配置桌面更新源', '当前安装包缺少更新源配置（早期安装包），请前往 GitHub Releases 手动下载最新安装包覆盖安装一次，后续版本即可自动检查更新');
   } else if (result.hasUpdate) {
     toast.info(`发现新版本 v${result.latest}`, '请确认后执行更新，已安装插件不受影响');
   } else {
@@ -389,7 +391,21 @@ onBeforeUnmount(() => {
           <AppBadge v-if="settings.updates.latest || updateState.desktop.hasUpdate" tone="info">
             可更新至 v{{ updateState.desktop.hasUpdate ? updateState.desktop.latest : settings.updates.latest }}
           </AppBadge>
-          <AppBadge v-else-if="updateState.lastCheckedAt" variant="outline" tone="success">已是最新</AppBadge>
+          <AppBadge
+            v-else-if="updateState.lastCheckedAt && (!isDesktopInstall || (updateState.desktop.configured && !updateState.desktop.error))"
+            variant="outline"
+            tone="success"
+          >已是最新</AppBadge>
+          <AppBadge
+            v-else-if="updateState.lastCheckedAt && !updateState.desktop.configured"
+            variant="outline"
+            tone="warning"
+          >未配置更新源</AppBadge>
+          <AppBadge
+            v-else-if="updateState.lastCheckedAt && updateState.desktop.error"
+            variant="outline"
+            tone="warning"
+          >检查失败</AppBadge>
         </div>
       </div>
       <p v-if="updateState.lastCheckedAt" class="check-meta">
@@ -415,7 +431,7 @@ onBeforeUnmount(() => {
               将从 {{ desktopSourceLabel }} 检查最新版本，并自动匹配当前安装方式（NSIS / MSI）下载校验；升级保留全部插件与数据。
             </small>
             <small v-else-if="!updateState.desktop.configured">
-              未配置桌面更新清单。默认根据 <code class="mono">package.json</code> 的 GitHub 仓库自动推导，也可通过 <code class="mono">updates.desktopManifestUrl</code> 或 <code class="mono">AIMUX_DESKTOP_MANIFEST_URL</code> 指定。
+              未配置桌面更新清单（早期 v0.1.0 安装包未内置仓库地址）。请从 GitHub Releases 手动下载最新 <code class="mono">setup.exe</code> 覆盖安装一次（插件与数据保留），后续版本即可自动检查更新；也可通过 <code class="mono">updates.desktopManifestUrl</code> 或 <code class="mono">AIMUX_DESKTOP_MANIFEST_URL</code> 指定清单。
             </small>
             <small v-else-if="updateState.desktop.error">更新源暂不可达：{{ updateState.desktop.error }}。已安装插件不受影响。</small>
             <small v-else-if="updateState.desktop.hasUpdate">

@@ -245,6 +245,40 @@ describe('MaintenancePage', () => {
     wrapper.unmount();
   });
 
+  it('warns about unconfigured update source instead of claiming up-to-date on legacy desktop installs', async () => {
+    vi.mocked(isTauriDesktop).mockReturnValue(true);
+    vi.mocked(dashboardApi.settings).mockResolvedValue({
+      ...baseSettings,
+      meta: { ...baseSettings.meta, version: '0.1.0' },
+      updates: {
+        ...baseSettings.updates,
+        installMethod: 'desktop',
+        registryUrl: '',
+        channel: '',
+        command: '',
+      },
+    });
+    vi.mocked(dashboardApi.desktopUpdateCheck).mockResolvedValue({
+      ok: true,
+      configured: false,
+      currentVersion: '0.1.0',
+      hasUpdate: false,
+    });
+    const wrapper = mount(MaintenancePage, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+
+    await wrapper.findAll('button').find((b) => b.text().includes('检查更新'))?.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('未配置更新源');
+    expect(wrapper.text()).not.toContain('已是最新');
+    expect(wrapper.text()).toContain('覆盖安装一次');
+    const toasts = useToast().toasts;
+    expect(toasts.some((t) => t.title === '未配置桌面更新源')).toBe(true);
+    expect(toasts.some((t) => t.title?.includes('当前已是最新版本'))).toBe(false);
+    wrapper.unmount();
+  });
+
   it('reports MSI launch failure honestly and offers reveal-in-folder fallback', async () => {
     vi.mocked(isTauriDesktop).mockReturnValue(true);
     vi.mocked(dashboardApi.desktopUpdateCheck).mockResolvedValue({

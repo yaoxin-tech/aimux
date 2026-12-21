@@ -60,6 +60,12 @@ async function onCheckUpdate() {
     toast.info(`发现新版本 v${result.latest}`, '前往「更新与维护」查看详情', {
       action: { label: '查看更新', run: () => { void router.push('/maintenance?focus=update'); } },
     });
+  } else if (settings.value?.updates.installMethod === 'desktop' && updateState.desktop.checked && !updateState.desktop.configured) {
+    toast.warning('未配置桌面更新源', '当前安装包需手动下载新版覆盖安装一次，后续即可自动检查更新', {
+      action: { label: '查看详情', run: () => { void router.push('/maintenance?focus=update'); } },
+    });
+  } else if (settings.value?.updates.installMethod === 'desktop' && updateState.desktop.error) {
+    toast.warning('桌面更新源暂不可达', updateState.desktop.error);
   } else {
     toast.success(`当前已是最新版本（v${result.current}）`);
   }
