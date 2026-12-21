@@ -1,7 +1,7 @@
 {
   "id": "prompt-polish",
   "name": "Prompt Polish 提示词澄清",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "engines": {
     "aimux": ">=0.1.0"
   },

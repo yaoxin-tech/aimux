@@ -1,6 +1,6 @@
 {
   "name": "aimux",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Plugin & skill manager for AI coding agents (model-agnostic, host-agnostic): plugin marketplace + public repos, local/ZIP import, in-place upgrade, per-host CC Switch-style skill library, MCP server library, prompt library, foreign-item adoption, profile export. Ships token-saver and model-switch. Zero runtime deps, Node >= 18.",
   "license": "MIT",
   "type": "module",
